@@ -9,8 +9,8 @@ function withJUnitBaselineCase(junit: string, comparison: BaselineVerdict): stri
   const fail = comparison.shouldFail || comparison.status === "regressed" || comparison.status === "failed-closed";
   const kind = !fail ? "passed" : comparison.status === "failed-closed" ? "error" : "failure";
   const message = comparison.status === "failed-closed"
-    ? "TVDoctor baseline comparison was inconclusive."
-    : "TVDoctor baseline comparison detected a regression.";
+    ? "UIProof baseline comparison was inconclusive."
+    : "UIProof baseline comparison detected a regression.";
   const caseXml = kind === "passed"
     ? '    <testcase classname="tvdoctor.baseline" name="reviewed baseline comparison"/>'
     : `    <testcase classname="tvdoctor.baseline" name="reviewed baseline comparison">
@@ -42,8 +42,8 @@ function withSummaryBaselineVerdict(summary: string, comparison: BaselineVerdict
   const headline = comparison.status === "failed-closed" ? "INCONCLUSIVE" : fail ? "FAILED" : null;
   const replacement = headline === null
     ? summary
-    : summary.replace(/^# TVDoctor CI: PASSED$/mu, `# TVDoctor CI: ${headline}`);
-  if (!replacement.startsWith("# TVDoctor CI: ")) {
+    : summary.replace(/^# UIProof CI: PASSED$/mu, `# UIProof CI: ${headline}`);
+  if (!replacement.startsWith("# UIProof CI: ")) {
     throw new Error("CI summary has an unexpected heading.");
   }
   return `${replacement.trimEnd()}

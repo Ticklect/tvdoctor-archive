@@ -48,12 +48,23 @@ const PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/u;
 const SERIAL_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/u;
 const COMPONENT_CLASS_PATTERN = /^(?:\.[A-Za-z0-9_$]+(?:\.[A-Za-z0-9_$]+)*|[A-Za-z][A-Za-z0-9_$]*(?:\.[A-Za-z0-9_$]+)+)$/u;
 const TVDOCTOR_OBSERVER_PACKAGE = "org.tvdoctor.observer";
+
+export class ObserverAccessRequiredError extends Error {}
+
+export function isObserverAccessEnabled(flag: string, services: string): boolean {
+  const pkg = TVDOCTOR_OBSERVER_PACKAGE;
+  return flag.trim() === "1" && services.trim().split(":").some((component) =>
+    component === `${pkg}/.ObserverAccessibilityService`
+    || component === `${pkg}/${pkg}.ObserverAccessibilityService`);
+}
 const SYSTEM_SETUP_PACKAGES: ReadonlySet<string> = new Set([
   "com.android.permissioncontroller",
   "com.google.android.permissioncontroller",
   "com.android.packageinstaller",
   "com.google.android.packageinstaller",
 ]);
+// Compound keyboard shortcuts require a modifier-aware transport. In particular,
+// mapping SHIFT_TAB to plain KEYCODE_TAB would silently send the wrong action.
 const KEY_CODES: Readonly<Partial<Record<RemoteKey, string>>> = {
   UP: "KEYCODE_DPAD_UP", DOWN: "KEYCODE_DPAD_DOWN", LEFT: "KEYCODE_DPAD_LEFT",
   RIGHT: "KEYCODE_DPAD_RIGHT", SELECT: "KEYCODE_DPAD_CENTER", BACK: "KEYCODE_BACK",
@@ -190,6 +201,17 @@ function parseDevices(output: string): readonly AndroidDeviceListEntry[] {
   }
   return result;
 }
+function parseAndroidProperties(output: string): ReadonlyMap<string, string> {
+  const properties = new Map<string, string>();
+  for (const line of output.split(/\r?\n/u)) {
+    // Android's unfiltered `getprop` lists every property in this format.
+    const match = /^\[([^\]]+)\]: \[(.*)\]$/u.exec(line.trim());
+    if (match?.[1] !== undefined && match[2] !== undefined) {
+      properties.set(match[1], match[2]);
+    }
+  }
+  return properties;
+}
 function optionalText(value: string | undefined): string | null {
   const cleaned = value === undefined ? "" : cleanText(value);
   return cleaned.length === 0 ? null : cleaned;
@@ -244,12 +266,28 @@ function pngDimensions(png: Uint8Array): { readonly width: number; readonly heig
   if (width <= 0 || height <= 0) throw new Error("Android screenshot dimensions are invalid.");
   return { width, height };
 }
-function withFocus(nodes: readonly AndroidUiNodeSnapshot[], focusedStableId: string | null): readonly AndroidUiNodeSnapshot[] {
-  return nodes.map((node) => ({
-    ...node,
-    focused: focusedStableId === null ? false : node.stableId === focusedStableId,
-    children: withFocus(node.children, focusedStableId),
-  }));
+function withFocus(
+  nodes: readonly AndroidUiNodeSnapshot[],
+  focusedStableId: string | null,
+  cloneAll = false,
+): readonly AndroidUiNodeSnapshot[] {
+  // Full observer trees are copied so snapshots never alias the decoded input.
+  // Incremental states reuse the driver's owned tree and only clone nodes along
+  // paths where focus actually changes.
+  let result: AndroidUiNodeSnapshot[] | null = cloneAll ? [] : null;
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    if (node === undefined) continue;
+    const children = withFocus(node.children, focusedStableId, cloneAll);
+    const focused = focusedStableId !== null && node.stableId === focusedStableId;
+    if (cloneAll || node.focused !== focused || children !== node.children) {
+      result ??= nodes.slice(0, index);
+      result.push({ ...node, focused, children });
+    } else if (result !== null) {
+      result.push(node);
+    }
+  }
+  return result ?? nodes;
 }
 function parseSettleTiming(value: unknown): ObserverSettleTiming {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Android observer settle timing is missing.");
@@ -370,19 +408,35 @@ export class AndroidTvDriver implements TVDoctorDriver {
       throw new TypeError("timeoutMs must be a positive safe integer duration.");
     }
     const deadline = performance.now() + timeoutMs;
+    const deadlineSignal = AbortSignal.timeout(timeoutMs);
+    const readinessSignal = signal === undefined ? deadlineSignal : AbortSignal.any([signal, deadlineSignal]);
+    const commandOptions = () => ({
+      timeoutMs: Math.min(5_000, Math.max(1, Math.ceil(deadline - performance.now()))),
+      signal: readinessSignal,
+    });
     while (performance.now() < deadline) {
       try {
-        const commandOptions = { timeoutMs: Math.min(5_000, Math.max(1, Math.ceil(deadline - performance.now()))) };
-        const state = (await this.#deviceText(["get-state"], commandOptions)).trim();
+        readinessSignal.throwIfAborted();
+        const state = (await this.#deviceText(["get-state"], commandOptions())).trim();
         if (state !== "device") throw new Error("Device is not online.");
-        const boot = (await this.#deviceText(["shell", "getprop", "sys.boot_completed"], commandOptions)).trim();
+        readinessSignal.throwIfAborted();
+        const boot = (await this.#deviceText(["shell", "getprop", "sys.boot_completed"], commandOptions())).trim();
         if (boot !== "1") throw new Error("Device has not completed boot.");
-        return await this.#getDeviceMetadata(true, signal);
+        readinessSignal.throwIfAborted();
+        const metadata = await this.#getDeviceMetadata(true, readinessSignal);
+        readinessSignal.throwIfAborted();
+        if (performance.now() >= deadline) break;
+        return metadata;
       } catch {
         if (signal?.aborted === true) throw signal.reason;
-        await delay(Math.min(250, Math.max(1, deadline - performance.now())), signal);
+        if (deadlineSignal.aborted || performance.now() >= deadline) break;
+        await delay(Math.min(250, Math.max(1, deadline - performance.now())), readinessSignal).catch((error: unknown) => {
+          if (signal?.aborted === true) throw signal.reason;
+          if (!deadlineSignal.aborted) throw error;
+        });
       }
     }
+    signal?.throwIfAborted();
     throw new Error(`Android device did not become ready within ${String(timeoutMs)} ms.`);
   }
   async install(artifactPath: string, options?: DriverOperationOptions): Promise<void> {
@@ -441,7 +495,8 @@ export class AndroidTvDriver implements TVDoctorDriver {
     }
     const observer = await this.#requiredObserver(signal);
     const totalStarted = performance.now(); const inputSentAtMs = Date.now();
-    let inputDelivered = false; let beginRoundTripMs = 0;
+    let inputDispatchAttempted = false; let beginRoundTripMs = 0;
+    let targetForegroundLostBeforeInput = false;
     try {
       const beginStarted = performance.now();
       const begin = await observer.request({ type: "begin_action", key }, {
@@ -450,16 +505,30 @@ export class AndroidTvDriver implements TVDoctorDriver {
       beginRoundTripMs = performance.now() - beginStarted;
       if (begin.actionId === undefined) throw new Error("Android observer did not return an action identity.");
       if (foreground === "system-setup") await this.#assertSystemSetupForeground(signal);
-      else await this.#assertTargetForeground(signal);
+      else {
+        try {
+          await this.#assertTargetForeground(signal);
+        } catch (error) {
+          // This guard runs before ADB input and is the sole source of the
+          // retryable rejection. Do not mark command transport failures or
+          // post-dispatch observation loss as safe to replay.
+          if (error instanceof Error && error.message.includes("is not the focused foreground window")) {
+            targetForegroundLostBeforeInput = true;
+          }
+          throw error;
+        }
+      }
       const inputStarted = performance.now();
       // Keep input synchronous after the durable focused-window launch guard.
       // This is the delivery barrier that prevents a delayed key from crossing
       // a reset boundary and mutating the next activity instance.
+      signal?.throwIfAborted();
+      inputDispatchAttempted = true;
       await this.#deviceCommand(["shell", "input", "keyevent", keyCode], {
         timeoutMs: this.#options.commandTimeoutMs, maxOutputBytes: 4_096,
         ...(signal === undefined ? {} : { signal }),
       });
-      const inputDispatchMs = performance.now() - inputStarted; inputDelivered = true;
+      const inputDispatchMs = performance.now() - inputStarted;
       const settleRoundTripStarted = performance.now();
       const settled = await observer.request({
         type: "settle_action", actionId: begin.actionId, timeoutMs: this.#options.settleTimeoutMs,
@@ -500,7 +569,10 @@ export class AndroidTvDriver implements TVDoctorDriver {
       if (signal?.aborted === true) throw signal.reason;
       if (error instanceof Error && error.name === "AbortError") throw error;
       return {
-        key, outcome: inputDelivered ? "inconclusive" : "failed",
+        key, outcome: inputDispatchAttempted ? "inconclusive" : "failed",
+        ...(targetForegroundLostBeforeInput && !inputDispatchAttempted
+          ? { failureCode: "target-foreground-lost-before-input" as const }
+          : {}),
         timing: { inputSentAtMs, profile: {
           baselineSource: "cached", captureCount: 0, transportMs: beginRoundTripMs,
           totalMs: performance.now() - totalStarted,
@@ -719,22 +791,25 @@ export class AndroidTvDriver implements TVDoctorDriver {
     this.#ensureOpen(); if (!refresh && this.#deviceMetadata !== null) return this.#deviceMetadata;
     const commandOptions = signal === undefined ? {} : { signal };
     const serial = await this.#serial(signal);
-    const manufacturer = await this.#deviceText(["shell", "getprop", "ro.product.manufacturer"], commandOptions);
-    const model = await this.#deviceText(["shell", "getprop", "ro.product.model"], commandOptions);
-    const sdk = await this.#deviceText(["shell", "getprop", "ro.build.version.sdk"], commandOptions);
-    const release = await this.#deviceText(["shell", "getprop", "ro.build.version.release"], commandOptions);
-    const fingerprint = await this.#deviceText(["shell", "getprop", "ro.build.fingerprint"], commandOptions);
-    const characteristics = await this.#deviceText(["shell", "getprop", "ro.build.characteristics"], commandOptions);
-    const abis = await this.#deviceText(["shell", "getprop", "ro.product.cpu.abilist"], commandOptions);
+    // One consistent property snapshot avoids six extra ADB process launches.
+    const properties = parseAndroidProperties(await this.#deviceText(["shell", "getprop"], commandOptions));
+    const manufacturer = properties.get("ro.product.manufacturer");
+    const model = properties.get("ro.product.model");
+    const sdk = properties.get("ro.build.version.sdk");
+    const release = properties.get("ro.build.version.release");
+    const fingerprint = properties.get("ro.build.fingerprint");
+    const characteristics = properties.get("ro.build.characteristics") ?? "";
+    const abis = properties.get("ro.product.cpu.abilist") ?? "";
     const display = await this.#deviceText(["shell", "wm", "size"], commandOptions);
     const density = await this.#deviceText(["shell", "wm", "density"], commandOptions).catch(() => "");
+    signal?.throwIfAborted();
     const sizeMatch = /(\d+)x(\d+)/u.exec(display);
     const densityMatches = [...density.matchAll(/(?:Physical|Override)?\s*density:\s*(\d+)/giu)];
     const densityMatch = densityMatches.at(-1)?.[1];
     const semantic = `${characteristics} ${model} ${fingerprint}`.toLowerCase();
     this.#deviceMetadata = {
       serial, manufacturer: optionalText(manufacturer), model: optionalText(model),
-      sdkLevel: optionalInteger(cleanText(sdk)), release: optionalText(release), buildFingerprint: optionalText(fingerprint),
+      sdkLevel: optionalInteger(cleanText(sdk ?? "")), release: optionalText(release), buildFingerprint: optionalText(fingerprint),
       characteristics: cleanText(characteristics).split(",").map((item) => item.trim()).filter(Boolean),
       supportedAbis: cleanText(abis).split(",").map((item) => item.trim()).filter(Boolean),
       displayWidth: optionalInteger(sizeMatch?.[1]), displayHeight: optionalInteger(sizeMatch?.[2]),
@@ -804,7 +879,7 @@ export class AndroidTvDriver implements TVDoctorDriver {
       throw new Error("Android observer omitted its canonical tree before a full state was established.");
     }
     const tree = targetOwned
-      ? withFocus(this.#cachedTree ?? [], state.focused?.stableId ?? null)
+      ? withFocus(this.#cachedTree ?? [], state.focused?.stableId ?? null, state.nodes !== undefined)
       : [];
     if (targetOwned) this.#cachedTree = tree;
     const location = state.packageName === null
@@ -887,12 +962,12 @@ export class AndroidTvDriver implements TVDoctorDriver {
       "--extra", `token:s:${token}`, "--extra", `target_package:s:${target}`,
     ], { timeoutMs: 15_000, ...commandOptions });
     const [enabledFlag, enabledServices] = await Promise.all([
-      this.#deviceText(["shell", "settings", "get", "secure", "accessibility_enabled"], commandOptions).catch(() => "0"),
-      this.#deviceText(["shell", "settings", "get", "secure", "enabled_accessibility_services"], commandOptions).catch(() => ""),
+      this.#deviceText(["shell", "settings", "get", "secure", "accessibility_enabled"], commandOptions),
+      this.#deviceText(["shell", "settings", "get", "secure", "enabled_accessibility_services"], commandOptions),
     ]);
-    if (cleanText(enabledFlag) !== "1" || !enabledServices.toLowerCase().includes(asset.packageName.toLowerCase())) {
-      throw new Error([
-        `TVDoctor could not connect to the Android observer on ${await this.#serial(signal)}.`,
+    if (!isObserverAccessEnabled(enabledFlag, enabledServices)) {
+      throw new ObserverAccessRequiredError([
+        `UIProof could not connect to the Android observer on ${await this.#serial(signal)}.`,
         "Observer APK: installed", "ADB: authorized", "Port forwarding: not started", "Observer service: not enabled",
         "Enable TVDoctor Observer accessibility access on the Android device and retry.",
       ].join("\n"));
@@ -911,7 +986,8 @@ export class AndroidTvDriver implements TVDoctorDriver {
           port, token, hostVersion: "0.1.0",
           connectTimeoutMs: Math.min(1_000, this.#options.observerConnectTimeoutMs),
           requestTimeoutMs: this.#options.observerRequestTimeoutMs,
-          ...(signal === undefined ? {} : { signal }),
+          ...(this.#options.signal === undefined ? {} : { signal: this.#options.signal }),
+          ...(signal === undefined ? {} : { connectSignal: signal }),
         });
         return;
       } catch (error) {
@@ -921,7 +997,7 @@ export class AndroidTvDriver implements TVDoctorDriver {
       }
     }
     throw new Error([
-      `TVDoctor could not connect to the Android observer on ${await this.#serial(signal)}.`,
+      `UIProof could not connect to the Android observer on ${await this.#serial(signal)}.`,
       "Observer APK: installed", "ADB: authorized", "Port forwarding: active",
       "Observer service: enabled but not accepting the local connection",
       cleanText(lastError instanceof Error ? lastError.message : String(lastError)),
@@ -1063,8 +1139,16 @@ export class AndroidTvDriver implements TVDoctorDriver {
           await this.#assertSystemSetupForeground(signal);
           return;
         }
-        await this.#waitForFocusedTargetWindow(packageName, signal);
-        const stable = await this.#waitForStableTargetState(packageName, signal);
+        // The first focused-window proof and observer-tree stability proof are
+        // independent read-only observations. Run them together, but await both
+        // even when one fails so no stale poll can cross a retry/launch boundary.
+        const [focusedResult, stableResult] = await Promise.allSettled([
+          this.#waitForFocusedTargetWindow(packageName, signal),
+          this.#waitForStableTargetState(packageName, signal),
+        ]);
+        if (focusedResult.status === "rejected") throw focusedResult.reason;
+        if (stableResult.status === "rejected") throw stableResult.reason;
+        const stable = stableResult.value;
         if (!snapshotBelongsToPackage(stable, packageName)) {
           await this.#assertSystemSetupForeground(signal);
           return;
@@ -1096,6 +1180,7 @@ export class AndroidTvDriver implements TVDoctorDriver {
     const signal = combinedSignal(this.#options.signal, options.signal);
     const serial = await this.#serial(signal);
     const run = async () => {
+      signal?.throwIfAborted();
       return await this.#options.executor.execute(["-s", serial, ...arguments_], {
         ...options,
         ...(signal === undefined ? {} : { signal }),

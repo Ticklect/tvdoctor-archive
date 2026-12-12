@@ -1,4 +1,5 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, resolve } from "node:path";
 import {
   compareBaseline as compareSemanticBaseline,
@@ -11,10 +12,13 @@ import {
   type BaselineTransitionObservation,
   type TVDoctorBaselineComparisonV1,
 } from "@tvdoctor/baseline";
+import { mermaidLabel } from "@tvdoctor/reporters";
 import {
+  DIRECTIONAL_KEY_SET as DIRECTIONAL_ACTIONS,
   PROTOCOL_VALIDATION_LIMITS,
   REPORT_SCHEMA_VERSION_V1,
   parseTVDoctorReportJson,
+  type TVDoctorReportV1,
 } from "@tvdoctor/protocol";
 import type {
   BaselineCompareRequest,
@@ -23,7 +27,6 @@ import type {
   BaselineCreateResult,
 } from "./cli.js";
 
-const DIRECTIONAL_ACTIONS: ReadonlySet<string> = new Set(["UP", "DOWN", "LEFT", "RIGHT"]);
 
 const BASELINE_JSON_LIMIT = 16 * 1024 * 1024;
 const COMPARISON_GRAPH_EDGE_LIMIT = 40;
@@ -31,20 +34,6 @@ const COMPARISON_GRAPH_EDGE_LIMIT = 40;
 interface ChangedNavigationEdge {
   readonly prefix: "+" | "-" | "was" | "now";
   readonly transition: BaselineTransitionObservation;
-}
-
-function mermaidLabel(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll("[", "&#91;")
-    .replaceAll("]", "&#93;")
-    .replaceAll("{", "&#123;")
-    .replaceAll("}", "&#125;")
-    .replace(/\s+/gu, " ")
-    .trim();
 }
 
 function transitionEndpoint(screenKey: string, focusKey: string | null): string {
@@ -116,6 +105,46 @@ async function loadReport(path: string) {
   return report;
 }
 
+async function loadInventory(reportPath: string, inventoryPath: string, report: TVDoctorReportV1): Promise<BaselineObservationInventory> {
+  const artifact = report.artifacts.find((entry) => entry.id === "run:inventory");
+  if (artifact?.status !== "available" || artifact.kind !== "report"
+    || artifact.path !== "inventory.json" || artifact.mediaType !== "application/json"
+    || artifact.sha256 === null || artifact.byteLength <= 0 || artifact.byteLength > BASELINE_JSON_LIMIT) {
+    throw new TypeError("Baseline requires an available, bounded, hashed run:inventory descriptor.");
+  }
+  const expected = resolve(dirname(resolve(reportPath)), artifact.path);
+  if (resolve(inventoryPath) !== expected) {
+    throw new TypeError("Baseline inventory path must match the report's inventory.json sibling.");
+  }
+  const parent = await realpath(dirname(expected));
+  const canonical = resolve(parent, artifact.path);
+  const metadata = await lstat(expected);
+  if (!metadata.isFile() || metadata.isSymbolicLink() || await realpath(expected) !== canonical) {
+    throw new TypeError("Baseline inventory must be a regular non-link file inside the report bundle.");
+  }
+  const handle = await open(expected, "r");
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.size !== artifact.byteLength
+      || opened.dev !== metadata.dev || opened.ino !== metadata.ino) {
+      throw new TypeError("Baseline inventory size or file identity differs from its descriptor.");
+    }
+    const bytes = Buffer.alloc(artifact.byteLength + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset !== artifact.byteLength || createHash("sha256").update(bytes.subarray(0, offset)).digest("hex") !== artifact.sha256) {
+      throw new TypeError("Baseline inventory size or SHA-256 differs from its descriptor.");
+    }
+    return JSON.parse(bytes.subarray(0, offset).toString("utf8")) as BaselineObservationInventory;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writeNewJson(path: string, content: string): Promise<string> {
   const absolutePath = resolve(path);
   await mkdir(dirname(absolutePath), { recursive: true });
@@ -134,7 +163,7 @@ export async function createBaselineFromFiles(
   request: BaselineCreateRequest,
 ): Promise<BaselineCreateResult> {
   const report = await loadReport(request.reportPath);
-  const inventory = await loadJson(request.inventoryPath, BASELINE_JSON_LIMIT) as BaselineObservationInventory;
+  const inventory = await loadInventory(request.reportPath, request.inventoryPath, report);
   const baseline = createSemanticBaseline(report, inventory);
   return {
     issueCount: baseline.issues.length,
@@ -147,7 +176,7 @@ export async function compareBaselineFromFiles(
 ): Promise<BaselineCompareResult> {
   const baselineInput = await loadJson(request.baselinePath, BASELINE_JSON_LIMIT);
   const report = await loadReport(request.reportPath);
-  const inventory = await loadJson(request.inventoryPath, BASELINE_JSON_LIMIT) as BaselineObservationInventory;
+  const inventory = await loadInventory(request.reportPath, request.inventoryPath, report);
   const comparison = compareSemanticBaseline(baselineInput, report, inventory);
   let baselineIssueCount = 0;
   try {

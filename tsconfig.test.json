@@ -11,6 +11,8 @@
   "include": [
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
+    "packages/driver-roku/vitest.config.ts",
+    "packages/reporters/vitest.config.ts",
     "vitest.config.ts"
   ]
 }

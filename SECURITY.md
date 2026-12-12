@@ -1,6 +1,6 @@
 # Security policy
 
-TVDoctor can launch apps, send input, read UI and log data, and write evidence
+UIProof can launch apps, send input, read UI and log data, and write evidence
 to disk. Treat it as a developer tool with access to the target and the current
 user's files, not as a security sandbox.
 
@@ -44,7 +44,7 @@ and credit reporters who want attribution.
   initiate requests, show deceptive UI, or attempt browser exploits.
 - Android install, clear-data, force-stop, and input operations affect the
   selected device. Use a disposable emulator and an explicit serial.
-- The TVDoctor Android observer requires explicit accessibility access. It binds
+- The UIProof Android observer requires explicit accessibility access. It binds
   only to device loopback, accepts a bounded operation allowlist over a framed
   protocol, and authenticates each host run with a random token. The host exposes
   it only through an ephemeral local ADB forward and validates the packaged APK

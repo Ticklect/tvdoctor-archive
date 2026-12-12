@@ -12,13 +12,13 @@ function loadPackageVersion(): string {
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as PackageMetadata;
   } catch (error) {
-    throw new Error("Unable to read TVDoctor package metadata.", { cause: error });
+    throw new Error("Unable to read UIProof package metadata.", { cause: error });
   }
 
   if (metadata.name !== "tvdoctor"
     || typeof metadata.version !== "string"
     || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(metadata.version)) {
-    throw new Error("TVDoctor package metadata does not contain a valid version.");
+    throw new Error("UIProof package metadata does not contain a valid version.");
   }
   return metadata.version;
 }

@@ -1,9 +1,11 @@
-import type {
-  ElementBounds,
-  FocusTarget,
-  RemoteKey,
-  StateSnapshot,
-  UiNodeSnapshot,
+import {
+  DIRECTION_KEYS,
+  DIRECTIONAL_KEY_SET,
+  type ElementBounds,
+  type FocusTarget,
+  type RemoteKey,
+  type StateSnapshot,
+  type UiNodeSnapshot,
 } from "@tvdoctor/protocol";
 import type { ExplorationResult } from "./explorer-contracts.js";
 import type { ExplorationActionAttempt, ScreenState } from "./graph.js";
@@ -45,19 +47,9 @@ export interface DirectionalCandidate {
   readonly crossGap: number;
 }
 
-export const DIRECTIONAL_KEYS: ReadonlySet<RemoteKey> = new Set([
-  "UP",
-  "DOWN",
-  "LEFT",
-  "RIGHT",
-]);
+export const DIRECTIONAL_KEYS: ReadonlySet<RemoteKey> = DIRECTIONAL_KEY_SET as ReadonlySet<RemoteKey>;
 
-export const REQUIRED_DIRECTIONAL_KEYS: readonly RemoteKey[] = [
-  "UP",
-  "DOWN",
-  "LEFT",
-  "RIGHT",
-];
+export const REQUIRED_DIRECTIONAL_KEYS: readonly RemoteKey[] = DIRECTION_KEYS;
 
 export const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
   "button",

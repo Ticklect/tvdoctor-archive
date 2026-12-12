@@ -9,6 +9,7 @@ import {
 } from "node:path";
 import type { TVDoctorIssue } from "@tvdoctor/protocol";
 import {
+  isPathContained,
   sanitiseUntrustedText,
   stableJson,
   type ArtifactStore,
@@ -140,11 +141,7 @@ const GENERIC_ELEMENT_LABELS: ReadonlySet<string> = new Set([
   "textbox",
 ]);
 
-function isContained(root: string, candidate: string): boolean {
-  const difference = relative(root, candidate);
-  return difference === ""
-    || (!difference.startsWith(`..${sep}`) && difference !== ".." && !isAbsolute(difference));
-}
+const isContained = isPathContained;
 
 function actionability(issue: TVDoctorIssue): FindingActionability | null {
   if (issue.severity === "info"
@@ -582,7 +579,7 @@ export function renderSourceCorrelationMarkdown(result: SourceCorrelationResult)
   const lines = [
     "# Source correlation",
     "",
-    "These are exact textual matches for element/resource identifiers observed in VERIFIED or REVIEW findings. TVDoctor does not infer filenames or components when the identifier text is absent.",
+    "These are exact textual matches for element/resource identifiers observed in VERIFIED or REVIEW findings. UIProof does not infer filenames or components when the identifier text is absent.",
     "",
     `Scan status: **${result.status.toUpperCase()}**; ${String(result.scanned.files)} files / ${String(result.scanned.bytes)} bytes examined.`,
   ];

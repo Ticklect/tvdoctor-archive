@@ -1,0 +1,175 @@
+# SOURCE-ONLY TEMPLATE for an authorised, PRIVATE same-origin web application.
+# Copy into .github/workflows and customise the start-app command and manifest.
+# Not runnable with the current public v0.1.0 Windows TV preview. This template
+# is intentionally not triggered by untrusted pull_request events.
+#
+# Two manual runs on different application revisions:
+# 1. `capture`: run original project checks, retain project-original artifact
+#    even when it detects bugs (native exit 1).
+# 2. Fix the application. `accept` with the previous capture run ID: download
+#    original reports, verify original defects independently, scan routes anew.
+#
+# Never place secrets/cookies in the project manifest or uploaded artifacts.
+# Original reports may contain screenshots or private app content: use private
+# repositories, disposable accounts and restrictive artifact retention.
+name: UIProof protected project repair acceptance (source template)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Capture original project or accept a repaired revision
+        type: choice
+        required: true
+        default: capture
+        options: [capture, accept]
+      capture_run_id:
+        description: Previous original-capture workflow run ID; required for accept
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  project-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CI: "true"
+      FORCE_COLOR: "0"
+      # Point at YOUR OWN checked-in tvdoctor.project/v1 manifest.
+      TVDOCTOR_PROJECT_MANIFEST: examples/tvdoctor-project.json
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install and build source
+        run: npm ci && npm run build
+      - name: Install Chromium browser and Linux dependencies
+        run: npx playwright install chromium --with-deps
+
+      # Configure GitHub Secrets `TVDOCTOR_TEST_JOURNEY_JSON` and
+      # `TVDOCTOR_TEST_PASSWORD` for YOUR disposable test account only.
+      # A journey may reference type-from-env but never embed account secrets.
+      - name: Privately provision the approved authenticated journey
+        shell: bash
+        env:
+          PRIVATE_JOURNEY: ${{ secrets.TVDOCTOR_TEST_JOURNEY_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PRIVATE_JOURNEY" ]]; then
+            echo "Configure the private UIProof test journey secret." >&2
+            exit 2
+          fi
+          printf '%s' "$PRIVATE_JOURNEY" > "$RUNNER_TEMP/tvdoctor-private-journey.json"
+          chmod 600 "$RUNNER_TEMP/tvdoctor-private-journey.json"
+          echo "TVDOCTOR_JOURNEY_WORKSPACE_PATH=$RUNNER_TEMP/tvdoctor-private-journey.json" >> "$GITHUB_ENV"
+
+      # This must be YOUR reviewed local dev/test app with a private test account.
+      # Replace the workspace command, URL and manifest routes for your project.
+      - name: Start the owned development application
+        shell: bash
+        env:
+          TVDOCTOR_JOURNEY_TEST_PASSWORD: ${{ secrets.TVDOCTOR_TEST_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # REPLACE with your own application start command before enabling this job.
+          npm run dev --workspace @tvdoctor/broken-streaming-web -- --port 3000 --strictPort > "$RUNNER_TEMP/local-test-app.log" 2>&1 &
+          ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --output /dev/null --max-time 2 http://127.0.0.1:3000/; then ready=true; break; fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            echo "Approved local app is not ready." >&2
+            exit 4
+          fi
+
+      - name: Capture complete original project evidence
+        if: ${{ inputs.phase == 'capture' }}
+        shell: bash
+        env:
+          TVDOCTOR_JOURNEY_TEST_PASSWORD: ${{ secrets.TVDOCTOR_TEST_PASSWORD }}
+        run: |
+          node packages/cli/dist/bin.js project --config "$TVDOCTOR_PROJECT_MANIFEST" \
+            --authorized --output "$RUNNER_TEMP/tvdoctor-project-original" --json \
+            > "$RUNNER_TEMP/project-capture-status.json"
+
+      - name: Retain original captured evidence, including failed checks
+        if: ${{ always() && inputs.phase == 'capture' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-project-original
+          path: ${{ runner.temp }}/tvdoctor-project-original/
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Validate explicit earlier run ID
+        if: ${{ inputs.phase == 'accept' }}
+        shell: bash
+        env:
+          CAPTURE_RUN_ID: ${{ inputs.capture_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$CAPTURE_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]] || [[ "$CAPTURE_RUN_ID" == "$GITHUB_RUN_ID" ]]; then
+            echo "Provide an actual earlier capture run ID." >&2
+            exit 2
+          fi
+      - name: Fetch unchanged prior-run original project artifact
+        if: ${{ inputs.phase == 'accept' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tvdoctor-project-original
+          run-id: ${{ inputs.capture_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tvdoctor-project-original
+
+      - name: Independently accept original repairs and fresh protected-route QA
+        if: ${{ inputs.phase == 'accept' }}
+        shell: bash
+        env:
+          TVDOCTOR_JOURNEY_TEST_PASSWORD: ${{ secrets.TVDOCTOR_TEST_PASSWORD }}
+        run: |
+          node scripts/tvdoctor-project-accept-ci.mjs \
+            --config "$TVDOCTOR_PROJECT_MANIFEST" \
+            --original "$RUNNER_TEMP/tvdoctor-project-original/summary.json" \
+            --output "$RUNNER_TEMP/tvdoctor-project-accepted"
+
+      - name: Retain unchanged downloaded originals even after failed acceptance
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-project-original-retained
+          path: ${{ runner.temp }}/tvdoctor-project-original/
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Retain independent original verification evidence
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-project-verification
+          path: ${{ runner.temp }}/tvdoctor-project-accepted/verification/
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Retain fresh regression-scan evidence
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-project-regression
+          path: ${{ runner.temp }}/tvdoctor-project-accepted/regression/
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Retain bounded acceptance status
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-project-accept-status
+          path: ${{ runner.temp }}/tvdoctor-project-accepted/project-accept.json
+          if-no-files-found: warn
+          retention-days: 3

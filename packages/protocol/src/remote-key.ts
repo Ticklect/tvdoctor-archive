@@ -24,6 +24,13 @@ export const REMOTE_KEYS = [
   "FAST_FORWARD",
 ] as const;
 
+/** The four D-pad direction keys, in navigation exploration order. */
+export const DIRECTION_KEYS = NAVIGATION_KEYS.filter(
+  (key): key is "UP" | "DOWN" | "LEFT" | "RIGHT" => key !== "SELECT" && key !== "BACK",
+);
+
+export const DIRECTIONAL_KEY_SET: ReadonlySet<string> = new Set(DIRECTION_KEYS);
+
 export type RemoteKey = (typeof REMOTE_KEYS)[number];
 
 const REMOTE_KEY_SET: ReadonlySet<string> = new Set(REMOTE_KEYS);

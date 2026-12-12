@@ -78,12 +78,12 @@ async function captureRun(
   };
 }
 
-describe("TVDoctor CLI", () => {
+describe("UIProof CLI", () => {
   it("supports a short navigation-first scan command", async () => {
     const result = await captureRun(["scan", "https://example.test"]);
     expect(result.code).toBe(EXIT_CODES.environmentFailure);
     expect(result.stdout).toContain("Plan: standard mode; remote navigation;");
-    expect(HELP_TEXT).toContain("tvdoctor scan URL");
+    expect(HELP_TEXT).toContain("uiproof scan URL");
     expect(HELP_TEXT).toContain("a standalone replay reproduced the issue");
   });
 
@@ -92,9 +92,9 @@ describe("TVDoctor CLI", () => {
       const result = await captureRun(arguments_);
       expect(result.code).toBe(EXIT_CODES.success);
       expect(result.stderr).toBe("");
-      expect(result.stdout).toContain("Usage:\n  tvdoctor scan URL");
+      expect(result.stdout).toContain("Usage:\n  uiproof scan URL");
       expect(result.stdout).toContain("Defaults to standard");
-      expect(result.stdout).not.toContain("Usage:\n  tvdoctor test URL");
+      expect(result.stdout).not.toContain("Usage:\n  uiproof test URL");
     }
   });
 
@@ -299,7 +299,7 @@ describe("TVDoctor CLI", () => {
     expect(stdout).toContain("Demo VERIFIED");
     expect(stdout).toContain("More info D-pad failure VERIFIED");
     expect(stdout).toContain("Replay: REPRODUCED");
-    expect(stdout).toContain("Replay command: tvdoctor replay TVDOCTOR-NAV-DEMO --report");
+    expect(stdout).toContain("Replay command: uiproof replay TVDOCTOR-NAV-DEMO --report");
     expect(stdout).toContain("demo-output");
     expect(stdout).toContain("controlled seeded fixture");
     expect(stdout).toContain("not production-app accuracy");
@@ -457,7 +457,7 @@ describe("TVDoctor CLI", () => {
 
     expect(result.code).toBe(EXIT_CODES.success);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("TVDoctor privacy");
+    expect(result.stdout).toContain("UIProof privacy");
     expect(result.stdout).toContain("does not upload reports by default");
     expect(result.stdout).toContain("--no-screenshots");
     expect(result.stdout).toContain("--target-redaction origin");
@@ -688,7 +688,119 @@ describe("TVDoctor CLI", () => {
 
     expect(code).toBe(EXIT_CODES.environmentFailure);
     expect(stderr).toContain("No online authorized Android device was found.");
-    expect(stderr).not.toContain("Run \"tvdoctor --help\" for usage.");
+    expect(stderr).toContain("ADB is available, but no online Android devices were found.");
+    expect(stderr).not.toContain("Run \"uiproof --help\" for usage.");
+  });
+
+  it("inspects the APK before device selection and confirms a valid package", async () => {
+    let stdout = "";
+    let stderr = "";
+    const code = await runCli(["test", "--apk", "D:/apps/example.apk"], {
+      environment: SUPPORTED_ENVIRONMENT,
+      io: { writeStdout: (text) => { stdout += text; }, writeStderr: (text) => { stderr += text; } },
+      operations: {
+        replayIssue: async () => ({ status: "fixed", details: [] }),
+        inspectApk: async () => ({
+          path: "D:/apps/example.apk",
+          packageName: "com.example.tv",
+          versionName: "1.2.3",
+          launchableActivities: ["com.example.tv.MainActivity"],
+          leanbackActivity: null,
+          supportedAbis: ["arm64-v8a"],
+          minSdk: 23,
+          targetSdk: 35,
+          label: "Example TV",
+        }),
+        androidPreflight: async () => ({
+          available: true,
+          adbPath: "adb",
+          message: "ADB is available, but no online Android devices were found.",
+          devices: [],
+        }),
+        scanAndroidApk: async () => {
+          throw new Error("scan should not run without an online device");
+        },
+      },
+    });
+
+    expect(code).toBe(EXIT_CODES.environmentFailure);
+    expect(stdout).toContain("APK: com.example.tv v1.2.3 Example TV minSdk 23 arm64-v8a");
+    expect(stderr).toContain("No online authorized Android device was found.");
+  });
+
+  it("fails fast with the APK error when inspection fails, before any device work", async () => {
+    let stderr = "";
+    let preflightCalled = false;
+    const code = await runCli(["test", "--apk", "D:/apps/broken.apk", "--device", "emulator-5554"], {
+      environment: SUPPORTED_ENVIRONMENT,
+      io: { writeStdout: ignoreOutput, writeStderr: (text) => { stderr += text; } },
+      operations: {
+        replayIssue: async () => ({ status: "fixed", details: [] }),
+        inspectApk: async () => {
+          throw new Error("UIProof could not read this APK. Verify that the file is a valid Android application package.");
+        },
+        androidPreflight: async () => {
+          preflightCalled = true;
+          return { available: true, adbPath: "adb", message: "unused", devices: [] };
+        },
+        scanAndroidApk: async () => {
+          throw new Error("scan should not run after a failed APK inspection");
+        },
+      },
+    });
+
+    expect(code).toBe(EXIT_CODES.environmentFailure);
+    expect(stderr).toContain("Android APK could not be inspected:");
+    expect(stderr).toContain("could not read this APK");
+    expect(preflightCalled).toBe(false);
+  });
+
+  it("does not imply a clean APK when Observer setup prevents navigation", async () => {
+    let stdout = "";
+    const code = await runCli(["test", "--apk", "app.apk", "--device", "emulator-5554"], {
+      environment: SUPPORTED_ENVIRONMENT,
+      io: { writeStdout: (text) => { stdout += text; }, writeStderr: ignoreOutput },
+      operations: {
+        replayIssue: async () => ({ status: "fixed", details: [] }),
+        scanAndroidApk: async () => ({
+          status: "setup-blocker", reportPath: null, issueCount: 0, highestSeverity: null,
+          details: ["Enable TVDoctor Observer in Android Accessibility settings."],
+        }),
+      },
+    });
+    expect(code).toBe(EXIT_CODES.inconclusive);
+    expect(stdout).toContain("SETUP-BLOCKED");
+    expect(stdout).toContain("Enable TVDoctor Observer");
+    expect(stdout).toContain("Issues: unknown");
+    expect(stdout).not.toContain("0 issues");
+  });
+
+  it("rejects an explicit --device that preflight does not find online", async () => {
+    let stderr = "";
+    const code = await runCli(["test", "--apk", "D:/apps/example.apk", "--device", "emulator-5554"], {
+      environment: SUPPORTED_ENVIRONMENT,
+      io: { writeStdout: ignoreOutput, writeStderr: (text) => { stderr += text; } },
+      operations: {
+        replayIssue: async () => ({ status: "fixed", details: [] }),
+        androidPreflight: async () => ({
+          available: true,
+          adbPath: "adb",
+          message: "ADB is available, but no online Android devices were found.",
+          devices: [{
+            serial: "emulator-5556", state: "unauthorized", online: false,
+            model: null, manufacturer: null, apiLevel: null, supportedAbis: [],
+            isTelevision: null, detail: "Unauthorized. Accept the USB debugging prompt on the device.",
+          }],
+        }),
+        scanAndroidApk: async () => {
+          throw new Error("scan should not run for an offline explicit device");
+        },
+      },
+    });
+
+    expect(code).toBe(EXIT_CODES.environmentFailure);
+    expect(stderr).toContain("Android device emulator-5554 is not online and authorized.");
+    expect(stderr).toContain("emulator-5556: Unauthorized.");
   });
 
   it("surfaces unavailable ADB/device discovery as an environment failure", async () => {
@@ -732,7 +844,7 @@ describe("TVDoctor CLI", () => {
 
     expect(code).toBe(EXIT_CODES.executionError);
     expect(stderr).toContain("Android device discovery failed: ADB server failed unexpectedly");
-    expect(stderr).not.toContain("Run \"tvdoctor --help\" for usage.");
+    expect(stderr).not.toContain("Run \"uiproof --help\" for usage.");
   });
 
   it("passes Android replay deployment options to the replay operation", async () => {
@@ -1040,9 +1152,9 @@ describe("TVDoctor CLI", () => {
     expect(stdout).toBe(
       "Phase: SETUP\n" +
       "Status: INSTALLING\n" +
-      "Installing TVDoctor's Chromium runtime...\n" +
+      "Installing UIProof's Chromium runtime...\n" +
       "Status: READY\n" +
-      "Chromium is installed and ready for TVDoctor.\n",
+      "Chromium is installed and ready for UIProof.\n",
     );
   });
 
@@ -1060,7 +1172,10 @@ describe("TVDoctor CLI", () => {
     });
     expect(code).toBe(EXIT_CODES.executionError);
     expect(stdout).not.toContain("ready");
-    expect(stderr).toBe("Chromium setup failed: browser launch failed\n");
+    expect(stderr).toBe(
+      "Chromium setup failed: browser launch failed\n" +
+      "Check your network connection and disk space, then rerun \"uiproof setup\" and run \"uiproof doctor\".\n",
+    );
     expect(stderr).not.toContain("secret detail");
   });
 
@@ -1082,7 +1197,7 @@ describe("TVDoctor CLI", () => {
     expect(result.code).toBe(EXIT_CODES.success);
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain(
-      "Project: TVDoctor command-line audit [ok]",
+      "Project: UIProof command-line audit [ok]",
     );
     expect(result.stdout).toContain("Node.js: v24.18.0 (supported) [ok]");
     expect(result.stdout).toContain("Host: linux x64 [ok]");
@@ -1202,7 +1317,7 @@ describe("TVDoctor CLI", () => {
       code: EXIT_CODES.usageError,
       stdout: "",
       stderr:
-        "Error: unknown command: nonsense\nRun \"tvdoctor --help\" for usage.\n",
+        "Error: unknown command: nonsense\nRun \"uiproof --help\" for usage.\n",
     });
   });
 
@@ -1252,7 +1367,7 @@ describe("TVDoctor CLI", () => {
     await expect(captureRun(arguments_)).resolves.toEqual({
       code: EXIT_CODES.usageError,
       stdout: "",
-      stderr: `Error: ${message}\nRun "tvdoctor --help" for usage.\n`,
+      stderr: `Error: ${message}\nRun "uiproof --help" for usage.\n`,
     });
   });
 
@@ -1267,7 +1382,7 @@ describe("TVDoctor CLI", () => {
         .resolves.toEqual({
           code: EXIT_CODES.usageError,
           stdout: "",
-          stderr: `Error: ${message}\nRun "tvdoctor --help" for usage.\n`,
+          stderr: `Error: ${message}\nRun "uiproof --help" for usage.\n`,
         });
     }
   });
@@ -1318,7 +1433,7 @@ describe("TVDoctor CLI", () => {
       stdout: "",
       stderr:
         "Error: doctor does not accept arguments: --json\n" +
-        "Run \"tvdoctor --help\" for usage.\n",
+        "Run \"uiproof --help\" for usage.\n",
     });
   });
 
@@ -1354,7 +1469,7 @@ describe("TVDoctor CLI", () => {
     await expect(captureRun(arguments_)).resolves.toEqual({
       code: EXIT_CODES.usageError,
       stdout: "",
-      stderr: `Error: ${message}\nRun "tvdoctor --help" for usage.\n`,
+      stderr: `Error: ${message}\nRun "uiproof --help" for usage.\n`,
     });
   });
 
@@ -1362,7 +1477,7 @@ describe("TVDoctor CLI", () => {
     await expect(captureRun([command])).resolves.toEqual({
       code: EXIT_CODES.success,
       stderr: "",
-      stdout: `tvdoctor ${CLI_VERSION}\n`,
+      stdout: `uiproof ${CLI_VERSION}\n`,
     });
     expect(CLI_VERSION).toBe("0.1.0");
   });
@@ -1482,7 +1597,7 @@ describe("TVDoctor CLI", () => {
     await expect(runCli(["doctor"], context)).resolves.toBe(EXIT_CODES.environmentFailure);
     expect(stderr).toBe("");
     expect(stdout).toContain(
-      "Web / Chromium: Chromium is unavailable. Run \"tvdoctor setup\" and try again. [unavailable]",
+      "Web / Chromium: Chromium is unavailable. Run \"uiproof setup\" and try again. [unavailable]",
     );
     expect(stdout).not.toContain("Call log");
   });
@@ -1791,7 +1906,7 @@ describe("TVDoctor CLI", () => {
         androidPreflight: async () => ({
           available: true,
           adbPath: "adb",
-          message: "ADB found 1 online Android device, but TVDoctor could not read its metadata.",
+          message: "ADB found 1 online Android device, but UIProof could not read its metadata.",
           devices: [{
             serial: "tv-1", state: "device", online: false, model: "Android TV", manufacturer: null,
             apiLevel: null, supportedAbis: [], isTelevision: null, detail: "device metadata probe failed",
@@ -1837,7 +1952,7 @@ describe("TVDoctor CLI", () => {
     };
 
     await expect(runCli(["doctor"], context)).resolves.toBe(EXIT_CODES.success);
-    expect(stdout).toContain("Web / Chromium: Chromium is unavailable. Run \"tvdoctor setup\" and try again. [unavailable]");
+    expect(stdout).toContain("Web / Chromium: Chromium is unavailable. Run \"uiproof setup\" and try again. [unavailable]");
     expect(stdout).toContain("Android TV: ready [ok]");
   });
 
@@ -2025,7 +2140,7 @@ describe("TVDoctor CLI", () => {
   it.each([
     [Object.assign(new Error("read failed"), { code: "ENOENT" }), "The report file was not found. Check --report and try again."],
     [Object.assign(new Error("write failed"), { code: "EACCES" }), "Access was denied. Check file and directory permissions, then try again."],
-    [new SyntaxError("Unexpected token at position 1\nraw parser trace"), "The replay report is unreadable or incompatible. Check --report points to a valid TVDoctor V1 JSON report."],
+    [new SyntaxError("Unexpected token at position 1\nraw parser trace"), "The replay report is unreadable or incompatible. Check --report points to a valid UIProof V1 JSON report."],
   ] as const)("classifies common replay/report failures without raw call logs", async (failure, expected) => {
     let stderr = "";
     const context: CliContext = {
@@ -2170,7 +2285,7 @@ describe("TVDoctor CLI", () => {
     expect(stdout).toContain("Status: VERIFIED\n");
     expect(stdout).toContain("Summary: actions 6/300; states 1; transitions 5; findings 1.\n");
     expect(stdout).toContain(`Report: ${join("demo-output", "report.html")}\n`);
-    expect(stdout).toContain("Next action: tvdoctor replay TVDOCTOR-NAV-DEMO --report");
+    expect(stdout).toContain("Next action: uiproof replay TVDOCTOR-NAV-DEMO --report");
   });
 
   it("prints deterministic baseline-comparison phase/status and review next action", async () => {
@@ -2209,7 +2324,7 @@ describe("TVDoctor CLI", () => {
   });
 
   it("documents source-checkout invocation and exact standalone replay exit codes in CLI help", () => {
-    expect(HELP_TEXT).toContain("Source checkout: npm run tvdoctor -- <command> [...options]");
+    expect(HELP_TEXT).toContain("Source checkout: npm run uiproof -- <command> [...options]");
     expect(REPLAY_HELP_TEXT).toContain("REPRODUCED exits 1");
     expect(REPLAY_HELP_TEXT).toContain("FIXED exits 0");
     expect(REPLAY_HELP_TEXT).toContain("INCONCLUSIVE exits 3");

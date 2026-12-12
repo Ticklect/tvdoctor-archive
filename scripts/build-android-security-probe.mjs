@@ -34,7 +34,7 @@ run(native('zipalign'), ['-f', '4', apk, aligned]);
 const keystore = path.join(output, 'probe.p12');
 if (!readdirSync(output).includes('probe.p12')) {
   run('keytool', ['-genkeypair', '-keystore', keystore, '-storetype', 'PKCS12', '-storepass', 'android',
-    '-keypass', 'android', '-alias', 'probe', '-dname', 'CN=TVDoctor Security Test', '-keyalg', 'RSA',
+    '-keypass', 'android', '-alias', 'probe', '-dname', 'CN=UIProof Security Test', '-keyalg', 'RSA',
     '-keysize', '2048', '-validity', '3650', '-noprompt']);
 }
 run('java', ['-jar', path.join(toolRoot, 'lib', 'apksigner.jar'), 'sign', '--ks', keystore,

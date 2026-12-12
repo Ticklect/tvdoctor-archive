@@ -1,6 +1,6 @@
 # @tvdoctor/core
 
-TVDoctor's platform-neutral deterministic exploration, navigation-diagnostics,
+UIProof's platform-neutral deterministic exploration, navigation-diagnostics,
 sequence-minimisation, and replay core.
 
 The explorer maintains two separate graphs:

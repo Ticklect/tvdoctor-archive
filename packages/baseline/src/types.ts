@@ -1,5 +1,6 @@
 import type {
   Capability,
+  CoverageBudgetSummary,
   IssueConfidence,
   IssueSeverity,
   RemoteKey,
@@ -62,6 +63,17 @@ export interface BaselineSource {
   readonly runMode: "quick" | "standard" | "deep";
 }
 
+/** A privacy-safe, deterministic binding to the original run configuration. */
+export interface BaselineComparisonContext {
+  /** SHA-256 of the full recorded destination, including query and fragment. */
+  readonly targetLocationSha256: string;
+  /** SHA-256 of the sorted environment entries; no raw private values are retained. */
+  readonly environmentSha256: string;
+  readonly budget: CoverageBudgetSummary;
+  readonly transitionsTested: number;
+  readonly actionsSent: number;
+}
+
 export interface BaselineObservability {
   readonly capabilities: readonly Capability[];
   readonly completedPacks: readonly string[];
@@ -75,6 +87,8 @@ export interface TVDoctorBaselineV1 {
   readonly targetId: string;
   readonly platform: string;
   readonly source: BaselineSource;
+  /** Older baselines remain parseable, but cannot establish a new clean comparison. */
+  readonly comparisonContext?: BaselineComparisonContext;
   readonly observability: BaselineObservability;
   readonly issues: readonly BaselineIssueObservation[];
   readonly inventory: BaselineObservationInventory & { readonly status: "complete" };
@@ -86,6 +100,12 @@ export interface ComparisonBlocker {
     | "baseline-incompatible"
     | "baseline-version-incompatible"
     | "baseline-mode-incompatible"
+    | "baseline-comparison-context-missing"
+    | "baseline-run-reused"
+    | "baseline-target-location-differs"
+    | "baseline-environment-differs"
+    | "baseline-budget-differs"
+    | "navigation-coverage-proof-missing"
     | "current-report-partial"
     | "current-inventory-partial"
     | "navigation-coverage-incomplete"
@@ -110,6 +130,21 @@ export interface IssueMetadataChange {
   readonly confidenceDowngraded: boolean;
 }
 
+export interface ScreenMetadataChange {
+  readonly key: string;
+  readonly before: BaselineScreenObservation;
+  readonly after: BaselineScreenObservation;
+}
+
+export interface FocusMetadataChange {
+  readonly key: string;
+  readonly screenKey: string;
+  readonly before: BaselineFocusObservation;
+  readonly after: BaselineFocusObservation;
+  readonly roleChanged: boolean;
+  readonly nameChanged: boolean;
+}
+
 export interface LatencyRegression {
   readonly key: string;
   readonly operation: string;
@@ -126,6 +161,10 @@ export interface BaselineComparisonChanges {
   readonly unchangedIssues: readonly BaselineIssueObservation[];
   /** Same finding identity, but its severity/confidence/pack metadata changed. */
   readonly issueMetadataChanges: readonly IssueMetadataChange[];
+  /** Same stable screen key but different heading/accessible label; review only. */
+  readonly screenMetadataChanges: readonly ScreenMetadataChange[];
+  /** Same stable focus key but changed accessible identity; role drift is a regression. */
+  readonly focusMetadataChanges: readonly FocusMetadataChange[];
   readonly screensAdded: readonly BaselineScreenObservation[];
   readonly screensRemoved: readonly BaselineScreenObservation[];
   readonly focusAdded: readonly BaselineFocusObservation[];

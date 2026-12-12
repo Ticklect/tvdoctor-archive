@@ -271,7 +271,15 @@ export function encodeObserverFrame(value: ObserverRequest | ObserverResponse): 
 }
 
 export class ObserverFrameDecoder {
+  static readonly #segmentBytes = 64 * 1024;
+  static readonly #queueThresholdBytes = 64 * 1024;
   #buffer = Buffer.alloc(0);
+  #segments: Buffer[] = [];
+  #headOffset = 0;
+  #tailUsed = 0;
+  #queuedBytes = 0;
+  #queueMode = false;
+  #scratch: Buffer | null = null;
   readonly #maxFrameBytes: number;
 
   constructor(maxFrameBytes = ANDROID_OBSERVER_MAX_FRAME_BYTES) {
@@ -283,10 +291,43 @@ export class ObserverFrameDecoder {
 
   push(chunk: Uint8Array): readonly unknown[] {
     if (chunk.byteLength === 0) return [];
-    if (this.#buffer.byteLength + chunk.byteLength > this.#maxFrameBytes + 4) {
+    const pending = this.#queueMode ? this.#queuedBytes : this.#buffer.byteLength;
+    if (pending + chunk.byteLength > this.#maxFrameBytes + 4) {
       throw new RangeError("Observer receive buffer exceeded its bound.");
     }
-    this.#buffer = Buffer.concat([this.#buffer, Buffer.from(chunk)]);
+
+    if (this.#queueMode) {
+      // Fully received single frames can avoid segment allocation. Keep the
+      // owned 64 KiB scratch across requests on a persistent connection.
+      if (this.#queuedBytes === 0 && chunk.byteLength >= 4) {
+        const length = ((chunk[0] ?? 0) * 0x1000000 + (chunk[1] ?? 0) * 0x10000
+          + (chunk[2] ?? 0) * 0x100 + (chunk[3] ?? 0)) >>> 0;
+        if (length <= 0 || length > this.#maxFrameBytes) {
+          throw new RangeError("Observer frame length is invalid.");
+        }
+        if (length + 4 === chunk.byteLength) {
+          let owned: Buffer;
+          if (chunk.byteLength <= ObserverFrameDecoder.#segmentBytes) {
+            this.#scratch ??= Buffer.allocUnsafe(ObserverFrameDecoder.#segmentBytes);
+            this.#scratch.set(chunk);
+            owned = this.#scratch;
+          } else {
+            owned = Buffer.from(chunk);
+          }
+          try {
+            return [JSON.parse(owned.toString("utf8", 4, chunk.byteLength))];
+          } catch (error) {
+            throw new TypeError("Observer frame contains malformed JSON.", { cause: error });
+          }
+        }
+      }
+      // Fragmented or combined frames retain the bounded segment path.
+      this.#appendSegments(chunk);
+      return this.#drainSegments();
+    }
+
+    // Preserve the original contiguous path for frames not yet past 64 KiB.
+    this.#buffer = Buffer.concat([this.#buffer, chunk]);
     const messages: unknown[] = [];
     while (this.#buffer.byteLength >= 4) {
       const length = this.#buffer.readUInt32BE(0);
@@ -304,10 +345,149 @@ export class ObserverFrameDecoder {
       }
       messages.push(parsed);
     }
+
+    // Switch only on an incomplete large frame, not on several small complete
+    // frames coalesced in one TCP read. Own the bytes before returning.
+    if (this.#buffer.byteLength > ObserverFrameDecoder.#queueThresholdBytes) {
+      this.#appendSegments(this.#buffer);
+      this.#buffer = Buffer.alloc(0);
+      this.#queueMode = true;
+    }
+    return messages;
+  }
+
+  #appendSegments(bytes: Uint8Array): void {
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      let tail = this.#segments[this.#segments.length - 1];
+      if (tail === undefined || this.#tailUsed === ObserverFrameDecoder.#segmentBytes) {
+        tail = Buffer.allocUnsafe(ObserverFrameDecoder.#segmentBytes);
+        this.#segments.push(tail);
+        this.#tailUsed = 0;
+      }
+      const count = Math.min(bytes.byteLength - offset, ObserverFrameDecoder.#segmentBytes - this.#tailUsed);
+      const source = offset === 0 && count === bytes.byteLength
+        ? bytes
+        : bytes.subarray(offset, offset + count);
+      tail.set(source, this.#tailUsed);
+      this.#tailUsed += count;
+      offset += count;
+    }
+    this.#queuedBytes += bytes.byteLength;
+  }
+
+  #queuedByteAt(offset: number): number {
+    let remaining = offset;
+    for (let index = 0; index < this.#segments.length; index += 1) {
+      const segment = this.#segments[index];
+      if (segment === undefined) throw new RangeError("Observer frame data is incomplete.");
+      const start = index === 0 ? this.#headOffset : 0;
+      const end = index === this.#segments.length - 1 ? this.#tailUsed : ObserverFrameDecoder.#segmentBytes;
+      const available = end - start;
+      if (remaining < available) {
+        const value = segment[start + remaining];
+        if (value === undefined) throw new RangeError("Observer frame data is incomplete.");
+        return value;
+      }
+      remaining -= available;
+    }
+    throw new RangeError("Observer frame data is incomplete.");
+  }
+
+  #queuedText(offset: number, length: number): string {
+    let skip = offset;
+    for (let index = 0; index < this.#segments.length; index += 1) {
+      const segment = this.#segments[index];
+      if (segment === undefined) throw new RangeError("Observer frame data is incomplete.");
+      const start = index === 0 ? this.#headOffset : 0;
+      const end = index === this.#segments.length - 1 ? this.#tailUsed : ObserverFrameDecoder.#segmentBytes;
+      const available = end - start;
+      if (skip >= available) {
+        skip -= available;
+        continue;
+      }
+      if (available - skip >= length) {
+        return segment.toString("utf8", start + skip, start + skip + length);
+      }
+      break;
+    }
+
+    // Join a split payload before UTF-8 decoding: characters may straddle
+    // segment boundaries even when framing itself is valid.
+    const payload = Buffer.allocUnsafe(length);
+    let copied = 0;
+    skip = offset;
+    for (let index = 0; index < this.#segments.length && copied < length; index += 1) {
+      const segment = this.#segments[index];
+      if (segment === undefined) throw new RangeError("Observer frame data is incomplete.");
+      const start = index === 0 ? this.#headOffset : 0;
+      const end = index === this.#segments.length - 1 ? this.#tailUsed : ObserverFrameDecoder.#segmentBytes;
+      const available = end - start;
+      if (skip >= available) {
+        skip -= available;
+        continue;
+      }
+      const count = Math.min(available - skip, length - copied);
+      segment.copy(payload, copied, start + skip, start + skip + count);
+      copied += count;
+      skip = 0;
+    }
+    if (copied !== length) throw new RangeError("Observer frame data is incomplete.");
+    return payload.toString("utf8");
+  }
+
+  #discardSegments(count: number): void {
+    this.#queuedBytes -= count;
+    let remaining = count;
+    let head = 0;
+    while (remaining > 0) {
+      const segment = this.#segments[head];
+      if (segment === undefined) throw new RangeError("Observer frame data is incomplete.");
+      const end = head === this.#segments.length - 1 ? this.#tailUsed : ObserverFrameDecoder.#segmentBytes;
+      const available = end - this.#headOffset;
+      if (remaining < available) {
+        this.#headOffset += remaining;
+        remaining = 0;
+      } else {
+        remaining -= available;
+        head += 1;
+        this.#headOffset = 0;
+      }
+    }
+    if (head === this.#segments.length) {
+      this.#segments = [];
+      this.#headOffset = 0;
+      this.#tailUsed = 0;
+    } else if (head > 0) {
+      this.#segments = this.#segments.slice(head);
+    }
+  }
+
+  #drainSegments(): readonly unknown[] {
+    const messages: unknown[] = [];
+    while (this.#queuedBytes >= 4) {
+      const length = (this.#queuedByteAt(0) * 0x1000000
+        + this.#queuedByteAt(1) * 0x10000
+        + this.#queuedByteAt(2) * 0x100
+        + this.#queuedByteAt(3)) >>> 0;
+      if (length <= 0 || length > this.#maxFrameBytes) {
+        throw new RangeError("Observer frame length is invalid.");
+      }
+      if (this.#queuedBytes < length + 4) break;
+      const payload = this.#queuedText(4, length);
+      this.#discardSegments(length + 4);
+      try {
+        messages.push(JSON.parse(payload));
+      } catch (error) {
+        throw new TypeError("Observer frame contains malformed JSON.", { cause: error });
+      }
+    }
     return messages;
   }
 
   finish(): void {
-    if (this.#buffer.byteLength !== 0) throw new TypeError("Observer connection ended with a partial frame.");
+    if ((this.#queueMode ? this.#queuedBytes : this.#buffer.byteLength) !== 0) {
+      throw new TypeError("Observer connection ended with a partial frame.");
+    }
   }
 }

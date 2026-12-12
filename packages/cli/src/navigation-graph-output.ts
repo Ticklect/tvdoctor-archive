@@ -18,6 +18,7 @@ import type { ArtifactDescriptor } from "@tvdoctor/protocol";
 import { renderNavigationGraphViewer } from "./navigation-graph-viewer.js";
 import {
   aggregateReportJsonChunks,
+  mermaidLabel,
   sanitiseUntrustedText,
   type ArtifactStore,
 } from "@tvdoctor/reporters";
@@ -86,20 +87,6 @@ function compareTargetRoute(
     || compareText(JSON.stringify(left.shortestKnownPath), JSON.stringify(right.shortestKnownPath))
     || compareText(left.screenKey, right.screenKey)
     || compareText(left.key, right.key);
-}
-
-function mermaidLabel(value: string): string {
-  return sanitiseUntrustedText(value, 2_000)
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll("[", "&#91;")
-    .replaceAll("]", "&#93;")
-    .replaceAll("{", "&#123;")
-    .replaceAll("}", "&#125;")
-    .replace(/\s+/gu, " ")
-    .trim();
 }
 
 function elementText(element: NavigationElementMetadata | null): string {
@@ -186,7 +173,7 @@ export function renderNavigationFocusGraphMarkdown(
   inputMode: "remote" | "keyboard" = "remote",
 ): string {
   const lines: string[] = [
-    "# TVDoctor Navigation Graph",
+    "# UIProof Navigation Graph",
     "",
     `- Schema: ${code(graph.schemaVersion)}`,
     `- Input mode: **${inputMode}**`,
@@ -197,7 +184,7 @@ export function renderNavigationFocusGraphMarkdown(
     `- Observed edges: ${String(graph.transitions.length)}`,
     `- Problem annotations: ${String(graph.problems.length)}`,
     "",
-    "Problem annotations preserve TVDoctor's evidence classification. A heuristic row is a lead for review, not a confirmed failure.",
+    "Problem annotations preserve UIProof's evidence classification. A heuristic row is a lead for review, not a confirmed failure.",
     "",
   ];
 

@@ -13,9 +13,12 @@ import {
 import { describe, expect, it } from "vitest";
 
 import {
+  createNavigationFocusGraphV2,
+  diagnoseKeyboardNavigation,
   explore,
   pressAndObserve,
   type ExplorationBudgets,
+  type ExplorationRestorationMode,
   type ExplorerOptions,
   type ExplorationResult,
 } from "../src/index.js";
@@ -649,6 +652,193 @@ describe("bounded deterministic explorer", () => {
     await expect(pressAndObserve(driver, "RIGHT")).rejects.toThrow("observation unavailable");
   });
 
+  it("reconstructs a verified state once after a proven undelivered foreground rejection", async () => {
+    const machine = new MachineDriver("homeNav", MACHINE_STATES, MACHINE_TRANSITIONS);
+    let rejected = false;
+    const driver: TVDoctorDriver = {
+      capabilities: () => machine.capabilities(),
+      snapshot: () => machine.snapshot(),
+      reset: (strategy) => machine.reset(strategy),
+      press: async (key) => {
+        if (!rejected) {
+          rejected = true;
+          return {
+            key, outcome: "failed", failureCode: "target-foreground-lost-before-input",
+            timing: { inputSentAtMs: 0 },
+          };
+        }
+        return await machine.press(key);
+      },
+    };
+    const budgets = { maxActions: 50, maxStates: 20, maxDepth: 2, maxDurationMs: 5000 };
+    const regular = await explore(new MachineDriver("homeNav", MACHINE_STATES, MACHINE_TRANSITIONS), {
+      actions: ["RIGHT"], budgets,
+    });
+    const recovered = await explore(driver, { actions: ["RIGHT"], budgets });
+    expect(recovered.termination).toEqual(regular.termination);
+    expect(recovered.graph).toEqual(regular.graph);
+    expect(recovered.statistics.explorationActions).toBe(regular.statistics.explorationActions + 1);
+    expect(recovered.statistics.physicalActions).toBe(regular.statistics.physicalActions + 1);
+    expect(machine.eventLog.filter((event) => event === "press:RIGHT:start")).toHaveLength(
+      recovered.statistics.explorationActions + recovered.statistics.replayActions - 1,
+    );
+  });
+
+  it("uses the fresh restored snapshot as evidence when the foreground retry succeeds", async () => {
+    const machine = new MachineDriver("homeNav", MACHINE_STATES, MACHINE_TRANSITIONS);
+    let rejected = false;
+    let recoveryReset = false;
+    const observedBefore: string[] = [];
+    const driver: TVDoctorDriver = {
+      capabilities: () => machine.capabilities(),
+      async snapshot() {
+        const snapshot = await machine.snapshot();
+        return { ...snapshot, capturedAt: recoveryReset ? "2026-11-22T00:00:02.000Z" : "2026-11-22T00:00:01.000Z" };
+      },
+      async reset(strategy) {
+        await machine.reset(strategy);
+        recoveryReset ||= rejected;
+      },
+      async press(key) {
+        if (!rejected) {
+          rejected = true;
+          return {
+            key, outcome: "failed", failureCode: "target-foreground-lost-before-input",
+            timing: { inputSentAtMs: 0 },
+          };
+        }
+        return await machine.press(key);
+      },
+    };
+    const result = await explore(driver, {
+      actions: ["RIGHT"],
+      budgets: { maxActions: 30, maxStates: 10, maxDepth: 2, maxDurationMs: 5000 },
+      onActionObserved({ beforeSnapshot }) { observedBefore.push(beforeSnapshot.capturedAt); },
+    });
+    expect(result.termination.complete).toBe(true);
+    expect(result.graph.actions[0]?.beforeSnapshot.capturedAt).toBe("2026-11-22T00:00:02.000Z");
+    expect(observedBefore[0]).toBe("2026-11-22T00:00:02.000Z");
+  });
+
+  it("fails closed after one retry when Android never regains foreground", async () => {
+    const driver: TVDoctorDriver = {
+      capabilities: async () => new Set<Capability>(["remote-input", "ui-tree"]),
+      snapshot: async () => stateSnapshot(MACHINE_STATES["homeNav"] as MachineState),
+      reset: async () => undefined,
+      press: async (key) => ({
+        key, outcome: "failed", failureCode: "target-foreground-lost-before-input",
+        timing: { inputSentAtMs: 0 },
+      }),
+    };
+    const result = await explore(driver, {
+      actions: ["RIGHT"],
+      budgets: { maxActions: 10, maxStates: 10, maxDepth: 2, maxDurationMs: 5000 },
+    });
+    expect(result.termination).toMatchObject({ reason: "target-foreground-lost", complete: false });
+    expect(result.statistics.physicalActions).toBe(2);
+    expect(result.graph.actions).toHaveLength(0);
+    expect(result.termination.remainingFrontierEntries).toBeGreaterThan(0);
+  });
+
+  it("does not perform an undelivered-input recovery after exhausting the physical action budget", async () => {
+    let resets = 0;
+    const driver: TVDoctorDriver = {
+      capabilities: async () => new Set<Capability>(["remote-input", "ui-tree"]),
+      snapshot: async () => stateSnapshot(MACHINE_STATES["homeNav"] as MachineState),
+      reset: async () => { resets += 1; },
+      press: async (key) => ({
+        key, outcome: "failed", failureCode: "target-foreground-lost-before-input",
+        timing: { inputSentAtMs: 0 },
+      }),
+    };
+    const result = await explore(driver, {
+      actions: ["RIGHT"],
+      budgets: { maxActions: 1, maxStates: 10, maxDepth: 2, maxDurationMs: 5000 },
+    });
+    expect(result.termination).toMatchObject({ reason: "max-actions", complete: false });
+    expect(result.statistics.physicalActions).toBe(1);
+    // Initial root preparation and the ordinary pre-action restoration only;
+    // the rejected input cannot trigger an additional recovery reset.
+    expect(resets).toBe(2);
+    expect(result.graph.actions).toHaveLength(0);
+  });
+
+  it("keeps an undelivered input unresolved while exploring verified sibling actions", async () => {
+    const machine = new MachineDriver("homeNav", MACHINE_STATES, {
+      homeNav: { DOWN: "homeWatch" },
+    });
+    const driver: TVDoctorDriver = {
+      capabilities: () => machine.capabilities(),
+      snapshot: () => machine.snapshot(),
+      reset: (strategy) => machine.reset(strategy),
+      press: async (key) => key === "RIGHT"
+        ? {
+            key, outcome: "failed", failureCode: "target-foreground-lost-before-input",
+            timing: { inputSentAtMs: 0 },
+          }
+        : await machine.press(key),
+    };
+    const result = await explore(driver, {
+      actions: ["RIGHT", "DOWN"],
+      actionsForState: ({ snapshot }) => snapshot.focusedElement.status === "available"
+        && snapshot.focusedElement.value?.stableId === "home-nav"
+        ? ["RIGHT", "DOWN"] : [],
+      budgets: { maxActions: 20, maxStates: 10, maxDepth: 2, maxDurationMs: 5000 },
+    });
+    expect(result.termination).toMatchObject({ reason: "target-foreground-lost", complete: false });
+    expect(result.termination.remainingCandidateActions).toBeGreaterThanOrEqual(1);
+    expect(result.graph.actions.map((action) => action.key)).toEqual(["DOWN"]);
+    expect(result.statistics.explorationActions).toBe(3);
+    expect(result.statistics.physicalActions).toBeGreaterThanOrEqual(3);
+  });
+
+  it("can defer a root-verified divergent replay while continuing independent branches", async () => {
+    const makeDriver = (): TVDoctorDriver => {
+      let current = "A";
+      let rightFromRoot = 0;
+      return {
+        capabilities: async () => new Set<Capability>(["remote-input", "ui-tree"]),
+        reset: async () => { current = "A"; },
+        snapshot: async () => stateSnapshot({ screen: "home", focus: current }),
+        press: async (key) => {
+          if (current === "A" && key === "RIGHT") {
+            rightFromRoot += 1;
+            current = rightFromRoot === 1 ? "B" : "X";
+          } else if (current === "A" && key === "DOWN") {
+            current = "C";
+          }
+          return { key, outcome: "applied", timing: { inputSentAtMs: rightFromRoot } };
+        },
+      };
+    };
+    const options: ExplorerOptions = {
+      actions: ["RIGHT", "DOWN", "UP"],
+      replayActions: ["RIGHT", "DOWN"],
+      restorationMode: "verified-local",
+      refreshVisibleSelfLoops: false,
+      actionsForState: ({ snapshot }) => {
+        const focused = snapshot.focusedElement.status === "available"
+          ? snapshot.focusedElement.value?.stableId : null;
+        return focused === "A" ? ["RIGHT", "DOWN"] : ["UP"];
+      },
+      budgets: { maxActions: 40, maxStates: 10, maxDepth: 3, maxDurationMs: 5000 },
+    };
+    const stopped = await explore(makeDriver(), options);
+    const continued = await explore(makeDriver(), {
+      ...options, continueAfterVerifiedReplayDivergence: true,
+    });
+    expect(stopped.termination).toMatchObject({
+      reason: "replay-diverged", restorationRejectionReason: "replay-checkpoint-diverged",
+    });
+    expect(continued.termination).toMatchObject({
+      reason: "replay-diverged", complete: false,
+      restorationRejectionReason: "replay-checkpoint-diverged",
+    });
+    expect(continued.termination.remainingFrontierEntries).toBeGreaterThan(0);
+    expect(continued.graph.actions.map((action) => action.key)).toEqual(["RIGHT", "DOWN", "UP"]);
+    expect(stopped.graph.actions.map((action) => action.key)).toEqual(["RIGHT", "DOWN"]);
+  });
+
   it("ends explicitly when remote input or deterministic restoration is unavailable", async () => {
     const snapshot = stateSnapshot(MACHINE_STATES["homeNav"] as MachineState);
     const driver = (capabilities: readonly Capability[], withReset: boolean): TVDoctorDriver => ({
@@ -938,6 +1128,67 @@ describe("bounded deterministic explorer", () => {
     expect(result.statistics.restorationFallbacks).toBe(1);
     expect(result.statistics.resetCount).toBe(4);
     expect(result.statistics.physicalActions).toBe(6);
+  });
+
+  it("reconstructs a reversible keyboard path using only configured navigation keys", async () => {
+    const states = {
+      A: { screen: "home", focus: "home-nav" },
+      B: { screen: "home", focus: "hero-watch" },
+      C: { screen: "home", focus: "third-control" },
+    };
+    const transitions = {
+      A: { TAB: "A", SHIFT_TAB: "B" },
+      B: { TAB: "A", SHIFT_TAB: "C" },
+      C: { TAB: "B", SHIFT_TAB: "C" },
+    };
+    const run = (
+      restorationMode: ExplorationRestorationMode,
+      replayActions: readonly RemoteKey[],
+      driver = new MachineDriver("A", states, transitions),
+    ) => explore(driver, {
+      actions: ["TAB", "SHIFT_TAB"], replayActions, restorationMode,
+      refreshVisibleSelfLoops: true,
+      budgets: { maxActions: 100, maxStates: 10, maxDepth: 6, maxDurationMs: 10_000 },
+      settling: { strategy: "driver" },
+    });
+    const root = await run("root-only", ["TAB", "SHIFT_TAB"]);
+    const local = await run("verified-local", ["TAB", "SHIFT_TAB"]);
+    const graph = (result: ExplorationResult) => createNavigationFocusGraphV2(result, diagnoseKeyboardNavigation(result));
+    expect(root.termination).toMatchObject({ reason: "queue-exhausted", complete: true });
+    expect(local.termination).toEqual(root.termination);
+    expect(graph(local)).toEqual(graph(root));
+    expect(local.statistics.verifiedPathRestorations).toBe(2);
+    expect(local.statistics.physicalActions).toBeLessThan(root.statistics.physicalActions);
+    expect(local.restorationDiagnostics).toContainEqual(expect.objectContaining({
+      strategy: "verified-local-path", status: "success", actionHistory: ["SHIFT_TAB"],
+    }));
+
+    const restricted = await run("verified-local", ["TAB"]);
+    expect(restricted.statistics.verifiedPathRestorations).toBe(0);
+    expect(restricted.termination.complete).toBe(false);
+
+    class DriftingKeyboardDriver extends MachineDriver {
+      #drifted = false;
+
+      override async snapshot(): Promise<StateSnapshot> {
+        const preflight = this.eventLog.at(-1) === "snapshot"
+          && this.eventLog.at(-2) === "press:TAB:settled"
+          && this.eventLog.includes("press:SHIFT_TAB:settled");
+        const observed = await super.snapshot();
+        if (this.#drifted || !preflight) return observed;
+        this.#drifted = true;
+        return stateSnapshot({ screen: "changed-before-local-replay", focus: "unexpected" });
+      }
+    }
+    const drifting = new DriftingKeyboardDriver("A", states, transitions);
+    const recovered = await run("verified-local", ["TAB", "SHIFT_TAB"], drifting);
+    expect(recovered.restorationDiagnostics).toContainEqual(expect.objectContaining({
+      strategy: "verified-local-path", status: "failed", rejectionReason: "local-path-edge-diverged",
+      actionHistory: [],
+    }));
+    expect(graph(recovered)).toEqual(graph(root));
+    expect(recovered.statistics.physicalActions).toBe(drifting.eventLog.filter((entry) =>
+      entry.startsWith("press:") && entry.endsWith(":start")).length);
   });
 
   it("explores a branching restoration tree without corrupting queued branches", async () => {

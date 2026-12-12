@@ -1,7 +1,7 @@
 # Release procedure
 
-TVDoctor v0.1.x ships through GitHub Releases. The Windows ZIP contains the
-TVDoctor package tarballs and matching Playwright runtime packages, and installs
+UIProof v0.1.x ships through GitHub Releases. The Windows ZIP contains the
+UIProof package tarballs and matching Playwright runtime packages, and installs
 without an npm account.
 
 For every release, record the candidate SHA, validation commands, CI run URLs,
@@ -58,7 +58,7 @@ $rehearsal = Join-Path $env:TEMP "tvdoctor-release-rehearsal"
 $version = (Get-Content .\packages\cli\package.json -Raw | ConvertFrom-Json).version
 .\scripts\build-github-release.ps1 -Preflight -Rehearsal
 .\scripts\build-github-release.ps1 -Rehearsal -OutputDirectory $rehearsal
-.\scripts\test-github-release.ps1 -Bundle (Join-Path $rehearsal "TVDoctor-v$version-windows-rehearsal.zip")
+.\scripts\test-github-release.ps1 -Bundle (Join-Path $rehearsal "UIProof-v$version-windows-rehearsal.zip")
 ```
 
 Rehearsal ZIPs use the `-rehearsal` suffix, contain `REHEARSAL-ONLY.txt`, and
@@ -78,7 +78,7 @@ The release-bundle smoke test must:
 - produce the package-declared `tvdoctor <version>` output;
 - exercise `--help`, `setup --help`, `doctor`, the deterministic demo, saved
   replay, and baseline create/compare on the controlled demo output; and
-- uninstall without leaving the TVDoctor install directory or owned launcher
+- uninstall without leaving the UIProof install directory or owned launcher
   behind, while preserving unrelated files in the launcher directory.
 
 The hosted runtime/package rehearsal runs the same package and Windows safety
@@ -118,14 +118,14 @@ Run:
 
 The expected public assets are:
 
-- `TVDoctor-v<version>-windows.zip`
-- `TVDoctor-v<version>-windows.zip.sha256`
+- `UIProof-v<version>-windows.zip`
+- `UIProof-v<version>-windows.zip.sha256`
 
 The ZIP contains:
 
 - `install.ps1` / `install.cmd`;
 - `uninstall.ps1` / `uninstall.cmd`;
-- all versioned TVDoctor package tarballs;
+- all versioned UIProof package tarballs;
 - the experimental Roku adapter package tarball (while the CLI remains
   independent of that adapter);
 - exact Playwright and Playwright Core tarballs;
@@ -147,7 +147,7 @@ downloads, generated target reports, or private test evidence.
 - Create the GitHub Release from that tag.
 - Attach both Windows assets and preserve GitHub's automatic source archives.
 - Release notes must state the supported Node.js ranges (22.13+ within Node 22,
-  or Node 24) and npm 10/11, the separate `tvdoctor setup` Chromium download,
+  or Node 24) and npm 10/11, the separate `uiproof setup` Chromium download,
   and the Beta/Experimental support boundaries.
 - Do not describe Android TV as broadly production-supported; hosted API 36
   emulator evidence does not imply vendor or physical-device compatibility.
@@ -195,8 +195,8 @@ On a clean Windows location:
 2. verify the ZIP hash;
 3. extract the ZIP;
 4. run `install.ps1`;
-5. run `tvdoctor --version` and `tvdoctor --help`;
-6. run `tvdoctor setup` and `tvdoctor doctor`; and
+5. run `uiproof --version` and `uiproof --help`;
+6. run `uiproof setup` and `uiproof doctor`; and
 7. run a bounded local fixture audit.
 
 Confirm the GitHub Release points to the intended tag and commit, the assets

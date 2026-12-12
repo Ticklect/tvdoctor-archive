@@ -9,6 +9,7 @@ import {
   type TVDoctorIssue,
   type TVDoctorReplayV1,
 } from "@tvdoctor/protocol";
+import { safeErrorMessage } from "./replay-deadline.js";
 
 import {
   REPLAY_MINIMIZATION_NOT_ATTEMPTED_REASON,
@@ -460,10 +461,6 @@ export function compileIssueReplay(issue: TVDoctorIssue, options: ReplayCompilat
     ...(options.elementStateAssertions === undefined ? {} : { elementStateAssertions: options.elementStateAssertions }),
     sourceIssue: issue,
   });
-}
-
-function safeErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 type ExecutionPlanValidation =

@@ -8,7 +8,7 @@ serveMcpStdio({
   input: process.stdin,
   output: process.stdout,
   log(message) {
-    process.stderr.write(`TVDoctor MCP: ${message}\n`);
+    process.stderr.write(`UIProof MCP: ${message}\n`);
   },
 });
 process.stdin.resume();

@@ -1,7 +1,8 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
+import { RESPONSIVE_HELP_TEXT } from "./cli-help.js";
 import { dirname, join } from "node:path";
 
-import type { CliContext, TestRunMode } from "./cli.js";
+import { ensureWebRuntime, type CliContext, type TestRunMode } from "./cli.js";
 import { defaultOutputDirectory } from "./product-output.js";
 import { compareResponsiveBundles } from "./responsive-compare.js";
 import {
@@ -12,24 +13,8 @@ import {
 } from "./responsive-scan.js";
 import { isSafeTerminalArgument, sanitizeTerminalText } from "./terminal.js";
 
-export const RESPONSIVE_HELP_TEXT = `Usage:
-  tvdoctor responsive URL [--mode quick|standard|deep] [--max-pages N] [--capture-comparison-evidence] [--output PATH]
-  tvdoctor responsive compare BEFORE_REPORT_DIR AFTER_REPORT_DIR --output NEW_OUTPUT_DIR
+export { RESPONSIVE_HELP_TEXT };
 
-Audit up to 12 same-origin routes at mobile (390px), tablet (768px), and desktop
-(1280px) browser widths. Quick, standard, and deep select increasing bounded
-DOM and time limits. Defaults: standard mode, 3 pages. Generates a local
-responsive-result.json and report.html; review findings and PNG screenshot
-evidence under responsive/ before treating a layout defect as verified.
-Partial and cancelled scans never claim complete coverage.
-
---capture-comparison-evidence includes screenshots of the first route at all
-three viewports even when no layout warning is found; use on both baseline and
-repaired scans before comparing. This can retain private rendered page content.
-
-The compare subcommand creates a self-contained local before/after screenshot
-review from two saved responsive scan bundles on the same origin. It never
-labels a changed layout heuristic as a verified fix. The output must be new.`;
 
 export interface ResponsiveCommandOptions {
   readonly target: string;
@@ -155,7 +140,7 @@ export function renderResponsiveReport(result: ResponsiveScanResult, mode: TestR
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'">
-<title>TVDoctor responsive audit</title><style>
+<title>UIProof responsive audit</title><style>
 :root{color-scheme:light;font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;background:#f7f8fa;color:#162135}
 *{box-sizing:border-box}body{margin:0}header{background:#111e35;color:#f9fbff;padding:38px max(24px,calc((100vw - 1050px)/2))}
 .eyebrow{font-size:12px;letter-spacing:2px;font-weight:700;color:#a7d2f9}h1{font-size:clamp(28px,4vw,42px);margin:10px 0}header p{line-height:1.55;color:#c7d3e5;max-width:730px}
@@ -182,7 +167,7 @@ a{color:#1c5cb9;text-decoration:none;font-weight:650}a:hover{text-decoration:und
 }
 
 function unavailableOverview(): string {
-  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>TVDoctor responsive scan unavailable</title></head><body><h1>Responsive scan could not finish</h1><p>No coverage or clean result is claimed. See the local error status.</p></body></html>\n';
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>UIProof responsive scan unavailable</title></head><body><h1>Responsive scan could not finish</h1><p>No coverage or clean result is claimed. See the local error status.</p></body></html>\n';
 }
 
 async function writeAtomic(file: string, text: string): Promise<void> {
@@ -203,7 +188,7 @@ export async function runResponsiveCommand(
   if (args[0] === "compare") {
     if (args.length !== 5 || args[3] !== "--output" || ![args[1], args[2], args[4]].every((path) =>
       typeof path === "string" && parseNonemptyPath(path))) {
-      context.io.writeStderr("Usage: tvdoctor responsive compare BEFORE_REPORT_DIR AFTER_REPORT_DIR --output NEW_OUTPUT_DIR\n");
+      context.io.writeStderr("Usage: uiproof responsive compare BEFORE_REPORT_DIR AFTER_REPORT_DIR --output NEW_OUTPUT_DIR\n");
       return 2;
     }
     try {
@@ -222,6 +207,7 @@ export async function runResponsiveCommand(
     context.io.writeStderr(`Invalid responsive scan: ${options}\n`);
     return 2;
   }
+  if (!(await ensureWebRuntime(context))) return 1;
   try {
     await mkdir(dirname(options.outputPath), { recursive: true });
     await mkdir(options.outputPath);

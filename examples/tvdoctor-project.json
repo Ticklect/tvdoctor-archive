@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "tvdoctor.project/v1",
+  "baseUrl": "http://127.0.0.1:3000/",
+  "mode": "quick",
+  "failOn": "high",
+  "interactions": false,
+  "routes": [
+    { "id": "home", "path": "/" },
+    {
+      "id": "workspace",
+      "path": "/workspace",
+      "journeyEnv": "TVDOCTOR_JOURNEY_WORKSPACE_PATH",
+      "authReady": { "role": "region", "name": "Workspace" }
+    }
+  ]
+}

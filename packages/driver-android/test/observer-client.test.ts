@@ -55,6 +55,21 @@ function hello(request: ObserverRequest, socket: Socket): boolean {
 }
 
 describe("Android observer client", () => {
+  it("does not bind the live connection to a completed connection operation", async () => {
+    const controller = new AbortController();
+    const port = await listen((request, socket) => {
+      if (hello(request, socket)) return;
+      write(socket, { version: 2, id: request.id, ok: true, type: request.type });
+    });
+    const client = await AndroidObserverClient.connect({ port, token: TOKEN, hostVersion: "test", connectSignal: controller.signal });
+    try {
+      controller.abort();
+      await expect(client.request({ type: "ping" })).resolves.toMatchObject({ type: "ping" });
+    } finally {
+      client.close();
+    }
+  });
+
   it("correlates out-of-order responses on one persistent connection", async () => {
     const pending: { request: ObserverRequest; socket: Socket }[] = [];
     const port = await listen((request, socket) => {

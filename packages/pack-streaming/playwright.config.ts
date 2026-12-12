@@ -1,9 +1,19 @@
+import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
 
 const packageDirectory = dirname(fileURLToPath(import.meta.url));
 const fixtureDirectory = resolve(packageDirectory, "../../fixtures/broken-streaming-web");
+
+// Keep Chromium profile/temp files repo-local: OS temp cleaners that wipe
+// %TEMP% mid-run otherwise break browser launches en masse.
+if (process.env["TVDOCTOR_TEST_TMP"] !== "system") {
+  const testTmp = resolve(packageDirectory, "../../.tmp/playwright-tmp");
+  mkdirSync(testTmp, { recursive: true });
+  process.env["TEMP"] = testTmp;
+  process.env["TMP"] = testTmp;
+}
 
 export default defineConfig({
   testDir: "./integration",

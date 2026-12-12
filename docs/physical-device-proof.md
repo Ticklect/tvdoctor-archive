@@ -1,13 +1,13 @@
 # Physical Android TV and Fire TV proof
 
-TVDoctor does not claim physical-device compatibility until a complete proof is
+UIProof does not claim physical-device compatibility until a complete proof is
 recorded on each named device and firmware version. The repository includes a
 bounded proof runner that rejects emulators and verifies the resulting report.
 
 ## Before running
 
 Use a test device without personal accounts or data. Enable developer options,
-ADB debugging, and authorize the host. Build TVDoctor and enable **TVDoctor
+ADB debugging, and authorize the host. Build UIProof and enable **UIProof
 Observer** in the device accessibility settings as described in the
 [Android driver guide](drivers/android.md). The app APK must be authorized for
 testing and should use a disposable test account if it needs one.
@@ -53,7 +53,7 @@ exist; proof means that the driver and evidence lifecycle completed honestly, no
 that the tested app was defect-free. The runner writes the normal local report
 bundle plus a sibling `-physical-device-proof.json`. Its bounded compatibility row
 records the manufacturer, stable Android device name and model, firmware
-fingerprint, Android API, detected Android TV or Fire TV platform, TVDoctor Git
+fingerprint, Android API, detected Android TV or Fire TV platform, UIProof Git
 commit and version, APK SHA-256, proof date/run status, report/proof SHA-256, and
 issue/action/screen/focus-target/transition counts. Rows also carry the physical
 device family (`android-tv`, `google-tv`, or `fire-tv`). The detailed evidence
@@ -90,7 +90,7 @@ app content may be sensitive. Keep proof bundles out of source control.
 ## Evidence needed for a compatibility claim
 
 Record at least the manufacturer, Android device name/model, firmware fingerprint,
-Android API, detected report platform, device family, TVDoctor commit/version,
+Android API, detected report platform, device family, UIProof commit/version,
 app build hash, proof date/status, complete report, proof file, and the resulting
 report/proof hashes.
 Repeat on a maintained minimum matrix and after material observer, driver, or

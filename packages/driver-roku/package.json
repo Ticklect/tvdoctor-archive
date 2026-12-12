@@ -1,7 +1,7 @@
 {
   "name": "@tvdoctor/driver-roku",
   "version": "0.1.0",
-  "description": "Unvalidated Roku WebDriver adapter for TVDoctor contributor qualification.",
+  "description": "Unvalidated Roku WebDriver adapter for UIProof contributor qualification.",
   "keywords": [
     "tvdoctor",
     "roku",
@@ -11,13 +11,13 @@
     "remote-control"
   ],
   "license": "AGPL-3.0-only",
-  "homepage": "https://github.com/Ticklect/tvdoctor#readme",
+  "homepage": "https://github.com/Ticklect/UIProof#readme",
   "bugs": {
-    "url": "https://github.com/Ticklect/tvdoctor/issues"
+    "url": "https://github.com/Ticklect/UIProof/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Ticklect/tvdoctor.git",
+    "url": "git+https://github.com/Ticklect/UIProof.git",
     "directory": "packages/driver-roku"
   },
   "publishConfig": {

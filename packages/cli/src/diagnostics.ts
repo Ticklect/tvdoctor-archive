@@ -24,6 +24,7 @@ export interface DoctorReport {
   readonly androidDevice: DiagnosticCheck;
   readonly androidObserver: DiagnosticCheck;
   readonly android: DiagnosticCheck;
+  readonly roku: DiagnosticCheck;
   readonly ai: DiagnosticCheck;
 }
 
@@ -108,7 +109,7 @@ export function diagnoseEnvironment(
   return {
     project: {
       status: "ok",
-      detail: "TVDoctor command-line audit",
+      detail: "UIProof command-line audit",
     },
     runtime: {
       status: runtimeSupported ? "ok" : "unsupported",
@@ -137,6 +138,10 @@ export function diagnoseEnvironment(
       webReady,
       capabilities.androidAuditOrchestrationAvailable === true,
     ),
+    roku: {
+      status: "unsupported",
+      detail: "UIProof does not yet ship a supported Roku CLI product path (library adapter only; no device discovery).",
+    },
     ai: {
       status: "ok",
       detail: "not required",
@@ -162,6 +167,7 @@ export function renderDoctorReport(report: DoctorReport): string {
     ["Android device", report.androidDevice],
     ["Android Observer", report.androidObserver],
     ["Android TV", report.android],
+    ["Roku", report.roku],
     ["AI/API key", report.ai],
   ];
 
@@ -195,7 +201,7 @@ export function renderDoctorReport(report: DoctorReport): string {
     .map(([label, check]) => `- ${label}: ${check.detail}`);
 
   return [
-    "TVDoctor environment diagnosis",
+    "UIProof environment diagnosis",
     "",
     ...matrix,
     ...(remediationRows.length === 0

@@ -1,8 +1,13 @@
-import { stripVTControlCharacters } from "node:util";
+import { isAbsolute, relative, sep } from "node:path";
+import { sanitiseUntrustedText as sanitiseProtocolText } from "@tvdoctor/protocol";
+
+/** True when candidate lies inside root (root itself counts as contained). */
+export function isPathContained(root: string, candidate: string): boolean {
+  const difference = relative(root, candidate);
+  return difference === "" || (!difference.startsWith(`..${sep}`) && difference !== ".." && !isAbsolute(difference));
+}
 
 const DEFAULT_MAX_TEXT_LENGTH = 4_000;
-
-const BIDI_FORMAT_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
 function redactUrl(candidate: string): string {
   try {
@@ -17,49 +22,13 @@ function redactUrl(candidate: string): string {
   }
 }
 
-function redactUrls(text: string): string {
-  return text.replace(/[A-Za-z][A-Za-z0-9+.-]{1,31}:\/\/[^\s<>"']+/gu, (match) => {
-    const trailing = match.match(/[),.;!?\]}]+$/u)?.[0] ?? "";
-    const candidate = trailing.length === 0 ? match : match.slice(0, -trailing.length);
-    return `${redactUrl(candidate)}${trailing}`;
-  });
-}
-
 /** Bounded defence-in-depth redaction for all target-controlled report text. */
 export function sanitiseUntrustedText(
   text: string,
   maxLength: number = DEFAULT_MAX_TEXT_LENGTH,
 ): string {
-  // Remove complete terminal escape sequences before filtering individual
-  // controls; removing ESC alone would leave visible CSI/OSC payload fragments.
-  const withoutTerminalSequences = stripVTControlCharacters(text);
-  const withoutControlCharacters = Array.from(withoutTerminalSequences)
-    .filter((character) => {
-      const code = character.codePointAt(0) ?? 0;
-      return code === 9 || code === 10 || (code >= 32 && code !== 127 && !(code >= 128 && code <= 159));
-    })
-    .join("")
-    .replace(BIDI_FORMAT_CONTROLS, "");
-  const withoutSensitiveUrls = redactUrls(withoutControlCharacters);
-  const withoutSensitiveHeaders = withoutSensitiveUrls.replace(
-    /\b(authorization|proxy-authorization|cookie|set-cookie)(\s*:\s*)[^\n]*/giu,
-    (_match, header: string, separator: string) => `${header}${separator}[REDACTED]`,
-  );
-  const withoutBearerTokens = withoutSensitiveHeaders.replace(
-    /\bBearer\s+[^\s,;]+/giu,
-    "Bearer [REDACTED]",
-  );
-  const withoutBasicCredentials = withoutBearerTokens.replace(
-    /\bBasic\s+[A-Za-z0-9+/_=.:-]+/giu,
-    "Basic [REDACTED]",
-  );
-  const withoutNamedSecrets = withoutBasicCredentials.replace(
-    /(["']?)([A-Za-z0-9_-]*(?:(?:api|access|refresh|auth)[-_ ]?(?:key|token)|access[-_ ]?key[-_ ]?id|secret[-_ ]?access[-_ ]?key|authorization|cookie|credentials?|database[-_ ]?url|github[-_ ]?pat|gitlab[-_ ]?pat|pat|password|passwd|private[-_ ]?key|secret|session(?:[-_ ]?(?:id|key|token))?|token)[A-Za-z0-9_-]*)\1(\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/giu,
-    (_match, quote: string, key: string, separator: string) => (
-      `${quote}${key}${quote}${separator}${quote}[REDACTED]${quote}`
-    ),
-  );
-  return Array.from(withoutNamedSecrets).slice(0, Math.max(0, maxLength)).join("");
+  // Historical reporters semantics (shared pipeline in @tvdoctor/protocol).
+  return sanitiseProtocolText(text, { maximumLength: maxLength });
 }
 
 export function sanitiseTargetLocation(location: string): string {
@@ -73,6 +42,21 @@ export function escapeHtml(text: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+/** Escape a label for a quoted Mermaid node, including bracket syntax. */
+export function mermaidLabel(value: string): string {
+  return sanitiseUntrustedText(value, 2_000)
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("[", "&#91;")
+    .replaceAll("]", "&#93;")
+    .replaceAll("{", "&#123;")
+    .replaceAll("}", "&#125;")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 /** Render target data as an inert indented Markdown code block. */

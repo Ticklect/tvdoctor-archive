@@ -2,6 +2,7 @@ import {
   availableObservation,
   unavailableObservation,
   type ActionResult,
+  type Capability,
   type DriverOperationOptions,
   type FocusTarget,
   type RemoteKey,
@@ -10,11 +11,13 @@ import {
   type UiNodeSnapshot,
 } from "@tvdoctor/protocol";
 import { describe, expect, it } from "vitest";
+import { findSemanticTarget } from "../src/streaming-search.js";
 import {
   DEFAULT_STREAMING_PACK_BUDGETS,
   STREAMING_STAGE_NAMES,
   STREAMING_UI_TREE_LIMITS,
   flattenUiTree,
+  focusedCandidate,
   focusMatchesNode,
   isSafeStreamingCandidate,
   nodeMatchesStreamingDescriptor,
@@ -499,11 +502,21 @@ describe("runStreamingPack", () => {
     expect(route.status).toBe("found");
     expect(route.sequence).toEqual(fullSettings?.sequence);
     expect(route.sequence?.at(-1)).toBe("SELECT");
+    expect(route.detail).toBe("A safe exact Player Settings route was discovered and confirmed on a distinct captions-bearing settings surface.");
+    expect(route.budgets).toEqual(DEFAULT_STREAMING_PACK_BUDGETS);
     expect([...new Set(routeDriver.selectedIds)]).toEqual([
       "safe-content",
       "details-play",
       "player-settings",
     ]);
+    expect(route.statistics).toMatchObject({
+      physicalActions: 71,
+      resets: 18,
+      snapshots: 52,
+    });
+    expect(route.statistics.physicalActions).toBe(routeDriver.pressCount);
+    expect(route.statistics.resets).toBe(routeDriver.resetCount);
+    expect(route.statistics.snapshots).toBe(routeDriver.snapshotCount);
     expect(route.statistics.physicalActions).toBeLessThan(full.statistics.physicalActions);
   });
 
@@ -948,6 +961,107 @@ describe("streaming semantic hardening", () => {
       .toEqual(["cc-on"]);
   });
 
+  it("keeps ranking order and focused candidate selection scoped to the visible modal", () => {
+    const background = node({ stableId: "background", role: "button", name: "Settings Outside", focusable: true });
+    const controls = ["zeta", "beta", "alpha"].map((label) => node({
+      stableId: label,
+      role: "button",
+      name: `Settings ${label}`,
+      focusable: true,
+    }));
+    const roots = [node({ role: "main", name: "Playing a film" }, [
+      background,
+      node({ role: "dialog", name: "Player settings", modal: true }, controls),
+    ])];
+    const snapshot = semanticSnapshot(roots, { stableId: "beta", role: "button", name: "Settings beta" });
+    const ranked = rankSemanticCandidates(snapshot, "settings");
+
+    expect(ranked.map((candidate) => candidate.node.stableId)).toEqual(["alpha", "beta", "zeta"]);
+    expect(focusedCandidate(snapshot, "settings")?.descriptor.stableId).toBe("beta");
+    expect(focusedCandidate(snapshot, "captions")).toBeNull();
+
+    const outsideFocus = semanticSnapshot(roots, {
+      stableId: "background", role: "button", name: "Settings Outside",
+    });
+    expect(focusedCandidate(outsideFocus, "settings")).toBeNull();
+    expect(rankSemanticCandidates(outsideFocus, "settings").map((candidate) => candidate.node.stableId))
+      .toEqual(["alpha", "beta", "zeta"]);
+  });
+
+  it("preserves the first ranked candidate when a semantic search hits its state budget", async () => {
+    const controls = ["zeta", "beta", "alpha"].map((label) => node({
+      stableId: label,
+      role: "button",
+      name: `Settings ${label}`,
+      focusable: true,
+    }));
+    const episode = node({
+      stableId: "episode",
+      role: "button",
+      name: "Episode",
+      focusable: true,
+    });
+    const snapshot = semanticSnapshot([
+      node({ role: "main", name: "Playing a film" }, [episode, ...controls]),
+    ], { stableId: "episode", role: "button", name: "Episode" });
+    const restoreAndReplay = async () => snapshot;
+    const session = {
+      budgets: { maxLocalDepth: 1, maxLocalStates: 0 },
+      restoreAndReplay,
+    } as unknown as Parameters<typeof findSemanticTarget>[0];
+
+    expect(rankSemanticCandidates(snapshot, "settings").map((candidate) => candidate.descriptor.stableId))
+      .toEqual(["alpha", "beta", "zeta"]);
+    const result = await findSemanticTarget(session, [], "settings");
+    expect(result).toMatchObject({
+      status: "not-found",
+      sequence: [],
+      complete: false,
+      reason: "max-local-states",
+    });
+    expect(result.candidate?.descriptor.stableId).toBe("alpha");
+  });
+
+  it("preserves visited-state and visible-candidate behavior across repeated UI-tree references", async () => {
+    const controls = ["zeta", "beta", "alpha"].map((label) => node({
+      stableId: label,
+      role: "button",
+      name: `Settings ${label}`,
+      focusable: true,
+    }));
+    const episode = node({
+      stableId: "episode",
+      role: "button",
+      name: "Episode",
+      focusable: true,
+    });
+    const roots = [node({ role: "main", name: "Playing a film" }, [episode, ...controls])];
+    let restoreCalls = 0;
+    let replayedActions = 0;
+    const session = {
+      budgets: { maxLocalDepth: 1, maxLocalStates: 10 },
+      async restoreAndReplay(path: readonly RemoteKey[]) {
+        restoreCalls += 1;
+        replayedActions += path.length;
+        return semanticSnapshot(roots, { stableId: "episode", role: "button", name: "Episode" });
+      },
+    } as unknown as Parameters<typeof findSemanticTarget>[0];
+
+    const result = await findSemanticTarget(session, [], "settings");
+
+    expect(result).toMatchObject({
+      status: "not-found",
+      sequence: [],
+      complete: true,
+      reason: "complete",
+      detail: "No reachable safe settings control was found after bounded local expansion.",
+    });
+    expect(result.candidate?.descriptor.stableId).toBe("alpha");
+    expect(result.candidate?.order).toBe(4);
+    expect(restoreCalls).toBe(5);
+    expect(replayedActions).toBe(4);
+  });
+
   it("fails closed when a previously known descriptor or focus loses role/name provenance", () => {
     const descriptor = {
       stableId: "play",
@@ -1085,6 +1199,42 @@ describe("streaming budget boundaries", () => {
     expect(result.termination.reason).toBe("max-duration");
     expect(operationSignal?.aborted).toBe(true);
     expect(abortedBeforeReturn).toBe(true);
+    expect(laterOperations).toBe(0);
+  });
+
+  it("cancels a pending operation from the caller without dispatching further input or exposing its abort reason", async () => {
+    const controller = new AbortController();
+    let announceStart: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => { announceStart = resolve; });
+    let driverSignal: AbortSignal | undefined;
+    let laterOperations = 0;
+    const driver: TVDoctorDriver = {
+      capabilities: (options?: DriverOperationOptions) => {
+        driverSignal = options?.signal;
+        announceStart?.();
+        return new Promise<ReadonlySet<Capability>>((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true });
+        });
+      },
+      press: async (key) => {
+        laterOperations += 1;
+        return { key, outcome: "applied", timing: { inputSentAtMs: 1 } };
+      },
+      snapshot: async () => {
+        laterOperations += 1;
+        throw new Error("no snapshot after cancellation");
+      },
+    };
+    const resultPromise = runStreamingPack(driver, {
+      signal: controller.signal,
+      budgets: { maxDurationMs: 2_000 },
+    });
+    await started;
+    controller.abort("private cancellation detail");
+    const result = await resultPromise;
+    expect(result.termination).toMatchObject({ reason: "cancelled", complete: false });
+    expect(result.termination.detail).not.toContain("private");
+    expect(driverSignal?.aborted).toBe(true);
     expect(laterOperations).toBe(0);
   });
 

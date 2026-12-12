@@ -14,12 +14,12 @@ import {
 } from "node:fs/promises";
 import {
   dirname,
-  isAbsolute,
   relative,
   resolve,
   sep,
 } from "node:path";
 import type { AvailableArtifactDescriptor, ArtifactKind } from "@tvdoctor/protocol";
+import { isPathContained } from "./security.js";
 
 export const ISSUE_EVIDENCE_SLOTS = [
   "before-screenshot",
@@ -81,10 +81,7 @@ function errorCode(error: unknown): string | null {
     : null;
 }
 
-function isContained(root: string, candidate: string): boolean {
-  const difference = relative(root, candidate);
-  return difference === "" || (!difference.startsWith(`..${sep}`) && difference !== ".." && !isAbsolute(difference));
-}
+const isContained = isPathContained;
 
 function hasControlCharacters(value: string): boolean {
   return Array.from(value).some((character) => {
@@ -367,7 +364,16 @@ export class ArtifactStore {
         if (!metadata.isDirectory()) throw new Error("Artifact parent is not a directory.");
       } catch (error) {
         if (errorCode(error) !== "ENOENT") throw error;
-        await mkdir(current);
+        try {
+          await mkdir(current);
+        } catch (creationError) {
+          if (errorCode(creationError) !== "EEXIST") throw creationError;
+        }
+        const metadata = await lstat(current);
+        if (metadata.isSymbolicLink()) {
+          throw new Error("Artifact parent contains a symbolic link or junction.", { cause: error });
+        }
+        if (!metadata.isDirectory()) throw new Error("Artifact parent is not a directory.", { cause: error });
       }
       const realCurrent = await realpath(current);
       if (!isContained(this.#realOutputRoot, realCurrent)) {

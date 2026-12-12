@@ -1,6 +1,5 @@
 import type { RemoteKey, TVDoctorDriver } from "@tvdoctor/protocol";
 import {
-  focusedCandidate,
   isPlayerSettingsSurface,
   playbackProgressObservation,
   rankSemanticCandidates,
@@ -45,6 +44,7 @@ export async function discoverStreamingSettingsRoute(
     options.resetStrategy ?? "reload",
     options.restoreInitialState,
     options.monotonicNow ?? (() => performance.now()),
+    options.signal,
   );
   const unavailable = (detail: string): StreamingSettingsRouteResult => ({
     status: "unavailable",
@@ -85,13 +85,12 @@ export async function discoverStreamingSettingsRoute(
 
     const settings = await findSemanticTarget(session, playerSequence, "settings");
     if (settings.status !== "found" || settings.candidate === null) return unavailable(settings.detail);
-    const restoredSettings = await session.restoreAndReplay(settings.sequence, "discovery");
-    const currentSettings = focusedCandidate(restoredSettings, "settings");
-    if (currentSettings === null) {
-      return unavailable("The discovered Settings route no longer restored its uniquely correlated semantic target.");
-    }
-    const beforeIdentity = semanticStateIdentity(restoredSettings);
-    await session.activate(settings.sequence, currentSettings.descriptor, "discovery");
+    // findSemanticTarget has just restored this exact route and returned its
+    // fresh snapshot/candidate. activate() takes another fresh snapshot and
+    // verifies unique focus plus safe semantics before SELECT, so replaying the
+    // same reset-relative path here only repeats resets and physical key presses.
+    const beforeIdentity = semanticStateIdentity(settings.snapshot);
+    await session.activate(settings.sequence, settings.candidate.descriptor, "discovery");
     const settingsSurface = await session.snapshot();
     const afterIdentity = semanticStateIdentity(settingsSurface);
     const confirmed = beforeIdentity !== null

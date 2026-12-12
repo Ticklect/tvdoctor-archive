@@ -4,6 +4,22 @@ const BIDI_CONTROL_PATTERN = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 const BIDI_CONTROL_TEST_PATTERN = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 const DISPLAY_URL_PATTERN = /https?:\/\/[^\s<>"']+/giu;
 
+/** Canonical HTTP(S) target identity shared by the CLI and MCP server. */
+export function safeTarget(value: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return null;
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    || parsed.username.length > 0
+    || parsed.password.length > 0) {
+    return null;
+  }
+  return parsed.href;
+}
+
 function stripUrlSuffix(value: string): { readonly suffix: string; readonly url: string } {
   const match = /[),.;:!?]+$/u.exec(value);
   if (match === null) return { suffix: "", url: value };
@@ -69,6 +85,13 @@ export function sanitizeTerminalText(
       .trim()
     : redacted.replace(/\s+/gu, " ").trim();
   return [...normalised].slice(0, maximumLength).join("");
+}
+
+/** First line of an error message, sanitised for one-line terminal display. */
+export function sanitiseErrorFirstLine(error: unknown, maximumLength: number): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const firstLine = raw.split(/\r?\n/u, 1)[0] ?? "Unknown error";
+  return sanitizeTerminalText(firstLine, { maximumLength });
 }
 
 export function isSafeTerminalArgument(value: string, maximumLength = 4_096): boolean {

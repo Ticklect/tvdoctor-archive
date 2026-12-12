@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { REMOTE_KEYS, type RemoteKey, type StateSnapshot } from "@tvdoctor/protocol";
+import { isRemoteKey, type RemoteKey, type StateSnapshot } from "@tvdoctor/protocol";
 import type { PlaywrightWebDriver } from "@tvdoctor/driver-web";
 
 export const JOURNEY_SCHEMA_VERSION_V1 = "tvdoctor.journey/v1" as const;
@@ -15,7 +15,6 @@ const MAX_JOURNEY_DURATION_MS = 120_000;
 const MAX_JOURNEY_WAIT_MS = 30_000;
 const WAIT_STABILITY_INTERVAL_MS = 120;
 const ENVIRONMENT_NAME = /^TVDOCTOR_JOURNEY_[A-Z0-9_]{1,64}$/u;
-const REMOTE_KEY_SET: ReadonlySet<string> = new Set(REMOTE_KEYS);
 const UI_ROLES = new Set(["dialog", "alertdialog", "region", "tabpanel", "heading", "button"]);
 const SAFE_ROUTE = /^\/(?:[A-Za-z0-9_~.-]+(?:\/[A-Za-z0-9_~.-]+)*)?\/?$/u;
 
@@ -47,6 +46,26 @@ export interface JourneyExecutionResult {
   readonly durationMs: number;
   readonly maxDurationMs: number;
   readonly snapshots: number;
+}
+
+/** A sealed journey can author a route and positive content marker after its
+ * final input. Earlier assertions cannot authorise a later document. */
+export function terminalJourneyMarker(journey: JourneyV1): { readonly path: string; readonly role: UiRole; readonly name: string } | null {
+  let route: string | null = null;
+  let marker: { readonly path: string; readonly role: UiRole; readonly name: string } | null = null;
+  for (const step of journey.steps) {
+    if (step.action === "press" || step.action === "type-from-env" || step.action === "navigate-route") {
+      route = null;
+      marker = null;
+    } else if (step.action === "expect-route" || step.action === "wait-for-route") {
+      if (route !== step.path) marker = null;
+      route = step.path;
+    } else if (step.action === "expect-ui" || step.action === "wait-for-ui") {
+      if (route !== null && step.state === "visible") marker = { path: route, role: step.role, name: step.name };
+      else if (marker?.role === step.role && marker.name === step.name) marker = null;
+    }
+  }
+  return marker;
 }
 
 /**
@@ -179,7 +198,7 @@ export function parseJourney(value: unknown): JourneyV1 {
     if (action === "press") {
       exact(step, path, ["action", "key", "repeat"]);
       const key = boundedText(step["key"], `${path}.key`, 32);
-      if (!REMOTE_KEY_SET.has(key)) throw new TypeError(`${path}.key must be a known remote key.`);
+      if (!isRemoteKey(key)) throw new TypeError(`${path}.key must be a known remote key.`);
       const repeat = step["repeat"] ?? 1;
       if (!Number.isSafeInteger(repeat) || (repeat as number) < 1 || (repeat as number) > 10) {
         throw new TypeError(`${path}.repeat must be an integer from 1 through 10.`);
@@ -402,7 +421,9 @@ export async function executeJourney(
   driver: PlaywrightWebDriver,
   journey: JourneyV1,
   environment: Readonly<Record<string, string | undefined>>,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  approvedTarget: string,
+  beforeNonKeyAction?: () => void,
 ): Promise<JourneyExecutionResult> {
   const secrets = new Map<string, string>();
   const maxActions = journey.steps.reduce(
@@ -430,36 +451,34 @@ export async function executeJourney(
   const deadline = startedAt + journey.maxDurationMs;
   let actions = 0;
   let snapshots = 0;
-  const stateful = journey.steps.some((step) => step.action === "expect-route"
-    || step.action === "navigate-route" || step.action === "expect-ui"
-    || step.action === "wait-for-route" || step.action === "wait-for-ui");
-  const page = stateful ? driver.getPage() : null;
-  let origin: string | null = null;
+  const page = driver.getPage();
+  let location: URL;
   let assertedRoute: string | null = null;
-  if (page !== null) {
-    let location: URL;
-    try { location = new URL(page.url()); }
-    catch { throw new Error("The journey cannot establish its original browser origin."); }
-    if ((location.protocol !== "http:" && location.protocol !== "https:")
-      || location.username !== "" || location.password !== "") {
-      throw new Error("The journey must begin at an HTTP(S) URL without embedded credentials.");
-    }
-    origin = location.origin;
+  try { location = new URL(approvedTarget); }
+  catch { throw new Error("The journey cannot establish its original browser origin."); }
+  if ((location.protocol !== "http:" && location.protocol !== "https:")
+    || location.username !== "" || location.password !== "") {
+    throw new Error("The journey must begin at an HTTP(S) URL without embedded credentials.");
   }
+  const origin = location.origin;
+  sameOriginLocation(page, origin);
   const assertActive = (): void => {
     if (signal?.aborted === true) throw new Error("The custom journey was interrupted.");
     if (performance.now() >= deadline) throw new Error("The custom journey exceeded its duration budget.");
   };
   for (const step of journey.steps) {
     assertActive();
-    if (page !== null && origin !== null) sameOriginLocation(page, origin);
+    sameOriginLocation(page, origin);
     if (step.action === "press") {
       for (let repeat = 0; repeat < step.repeat; repeat += 1) {
         assertActive();
+        sameOriginLocation(page, origin);
         let result: Awaited<ReturnType<PlaywrightWebDriver["press"]>>;
-        try { result = await driver.press(step.key); }
+        try { result = await driver.press(step.key, signal === undefined ? undefined : { signal }); }
         catch { throw new Error("The journey could not dispatch a remote key."); }
         actions += 1;
+        assertActive();
+        sameOriginLocation(page, origin);
         if (result.outcome !== "applied") {
           throw new Error(`Journey remote key ${step.key} was ${result.outcome}.`);
         }
@@ -467,24 +486,45 @@ export async function executeJourney(
     } else if (step.action === "type-from-env") {
       const secret = secrets.get(step.env);
       if (secret === undefined) throw new TypeError(`${step.env} was unavailable.`);
-      try { await driver.getPage().keyboard.insertText(secret); }
+      sameOriginLocation(page, origin);
+      assertActive();
+      beforeNonKeyAction?.();
+      try {
+        // Bind the origin and focused editable element in one synchronous main
+        // document operation. A page-level keyboard command could otherwise
+        // type into a cross-origin iframe or a document navigated after inspection.
+        const inserted = await page.evaluate(({ approvedOrigin, value }) => {
+          if (window.location.origin !== approvedOrigin) return false;
+          const active = document.activeElement;
+          if (!(active instanceof HTMLElement)) return false;
+          if (active instanceof HTMLInputElement) {
+            if (active.disabled || active.readOnly
+              || !["text", "password", "email", "search", "tel", "url", "number"].includes(active.type)) return false;
+          } else if (active instanceof HTMLTextAreaElement) {
+            if (active.disabled || active.readOnly) return false;
+          } else if (!active.isContentEditable) return false;
+          return document.execCommand("insertText", false, value);
+        }, { approvedOrigin: origin, value: secret });
+        if (!inserted) throw new Error("Private input target unavailable.");
+      }
       catch { throw new Error("The journey could not input its private environment value."); }
       actions += 1;
     } else if (step.action === "expect-focus") {
       let snapshot: StateSnapshot;
-      try { snapshot = await driver.snapshot(); }
+      try { snapshot = await driver.snapshot(signal === undefined ? undefined : { signal }); }
       catch { throw new Error("The journey could not inspect its focus target."); }
       snapshots += 1;
       if (!focusedMatches(snapshot, step)) {
         throw new Error("The custom journey did not reach its expected focus target.");
       }
-    } else if (page !== null && origin !== null) {
+    } else {
       if (step.action === "expect-route") {
         if (!routeMatches(page, origin, step.path)) {
           throw new Error("The journey's current route does not match its declared pathname.");
         }
         assertedRoute = step.path;
       } else if (step.action === "navigate-route") {
+        beforeNonKeyAction?.();
         await navigateSameOrigin(page, origin, step.path,
           Math.max(1, Math.min(MAX_JOURNEY_WAIT_MS, deadline - performance.now())), assertActive);
         actions += 1;
@@ -511,7 +551,7 @@ export async function executeJourney(
         }
       }
     }
-    if (page !== null && origin !== null) sameOriginLocation(page, origin);
+    sameOriginLocation(page, origin);
   }
   assertActive();
   return {

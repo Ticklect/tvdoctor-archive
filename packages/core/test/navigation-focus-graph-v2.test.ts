@@ -1,6 +1,11 @@
 import * as core from "../src/index.js";
 import { availableObservation, type StateSnapshot } from "@tvdoctor/protocol";
 import type { ExplorationResult, FocusState, ScreenState } from "../src/index.js";
+import {
+  compareRemoteKeyPaths,
+  observedCycles,
+  shortestKnownPath,
+} from "../src/navigation-focus-graph-analysis.js";
 import { describe, expect, it } from "vitest";
 
 function snapshot(id: string): StateSnapshot {
@@ -177,6 +182,24 @@ describe("navigation focus graph v2", () => {
     });
   });
 
+  it("builds the graph without revisiting all actions for each focus target", () => {
+    const run = result();
+    const baseline = core.createNavigationFocusGraphV2(run);
+    let actionReads = 0;
+    const actions = new Proxy(run.graph.actions, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/u.test(key)) actionReads += 1;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    // Supply diagnostics to measure graph construction on its own.
+    const diagnostics = core.diagnoseNavigation(run);
+    const graph = core.createNavigationFocusGraphV2({ ...run, graph: { ...run.graph, actions } }, diagnostics);
+
+    expect(graph).toEqual(baseline);
+    expect(actionReads).toBeLessThanOrEqual(run.graph.actions.length * 2);
+  });
+
   it("does not call focus expansion locally complete when SELECT was blocked", () => {
     const base = result();
     const navigation: ExplorationResult = {
@@ -243,5 +266,73 @@ describe("navigation focus graph v2", () => {
       remainingCandidateActions: 0,
       deferredStates: 2,
     });
+  });
+});
+
+describe("remote-key path ordering", () => {
+  it("keeps length-first then lexicographic order without JSON encoding", () => {
+    expect(Math.sign(compareRemoteKeyPaths(["UP"], ["UP", "DOWN"]))).toBe(-1);
+    expect(Math.sign(compareRemoteKeyPaths(["TAB"], ["SHIFT_TAB"]))).toBe(1);
+    expect(Math.sign(compareRemoteKeyPaths(["UP", "DOWN"], ["UP", "LEFT"]))).toBe(-1);
+    expect(compareRemoteKeyPaths(["PLAY"], ["PLAY"])).toBe(0);
+    expect(shortestKnownPath([["DOWN", "DOWN"], ["UP"], ["LEFT", "UP"]])).toEqual(["UP"]);
+    expect(shortestKnownPath([])).toEqual([]);
+  });
+
+  it("is a total order: reflexive, antisymmetric, and transitive over random paths", () => {
+    const keys = ["UP", "DOWN", "LEFT", "RIGHT", "SELECT", "BACK", "TAB", "SHIFT_TAB"] as const;
+    let seed = 0x1234abcd;
+    const random = (): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const randomPath = (): readonly (typeof keys)[number][] => Array.from(
+      { length: Math.floor(random() * 6) },
+      () => keys[Math.floor(random() * keys.length)] as (typeof keys)[number],
+    );
+    const paths = Array.from({ length: 60 }, randomPath);
+    for (const left of paths) {
+      expect(Math.sign(compareRemoteKeyPaths(left, left))).toBe(0);
+      for (const right of paths) {
+        const forward = Math.sign(compareRemoteKeyPaths(left, right));
+        const backward = Math.sign(compareRemoteKeyPaths(right, left));
+        expect(forward + backward).toBe(0);
+        // Sign must match the historical JSON-encoding order for equal
+        // lengths (RemoteKey tokens are all above the JSON quote code).
+        if (left.length === right.length) {
+          const json = JSON.stringify(left) < JSON.stringify(right) ? -1
+            : JSON.stringify(left) > JSON.stringify(right) ? 1 : 0;
+          expect(forward).toBe(json);
+        }
+      }
+    }
+    for (const a of paths) {
+      for (const b of paths) {
+        if (compareRemoteKeyPaths(a, b) > 0) continue;
+        for (const c of paths) {
+          if (compareRemoteKeyPaths(b, c) <= 0) {
+            expect(compareRemoteKeyPaths(a, c)).toBeLessThanOrEqual(0);
+          }
+        }
+      }
+    }
+  });
+
+  it("orders disjoint cycles by their sorted focus keys", () => {
+    const transition = (key: string, from: string, to: string) => ({
+      key,
+      fromFocusTargetKey: from,
+      toFocusTargetKey: to,
+      outcome: "applied" as const,
+      evidenceClassification: "verified-fact" as const,
+    });
+    const cycles = observedCycles([
+      transition("bc", "b", "c"),
+      transition("cb", "c", "b"),
+      transition("self", "a", "a"),
+    ]);
+    expect(cycles.map((cycle) => cycle.focusTargetKeys)).toEqual([["a"], ["b", "c"]]);
+    expect(cycles[0]?.transitionKeys).toEqual(["self"]);
+    expect(cycles[1]?.transitionKeys).toEqual(["bc", "cb"]);
   });
 });

@@ -14,9 +14,34 @@ function routeToken(value: string): string {
 }
 
 function routeSelectors(query: URLSearchParams): string {
-  // Streaming equivalent of sorting every allowlisted (name, hashed value)
-  // pair and selecting the first twelve. The output and memory remain bounded
-  // even when a URL contains thousands of route selectors.
+  // Parameter order matters for repeated names (`?tab=a&tab=b` may mean
+  // something different from `?tab=b&tab=a`). Canonicalise distinct names,
+  // while hashing the ordered values within each name. This retains bounded
+  // memory even if an attacker supplies thousands of repeated parameters.
+  const groups = new Map<string, {
+    first: string;
+    count: number;
+    hash: ReturnType<typeof createHash>;
+  }>();
+  for (const [rawName, value] of query) {
+    const name = rawName.trim().toLowerCase();
+    if (!NAVIGATION_SELECTOR_KEYS.has(name) || value.trim().length === 0) continue;
+    const token = routeToken(value);
+    const group = groups.get(name);
+    if (group === undefined) {
+      groups.set(name, {
+        first: token,
+        count: 1,
+        hash: createHash("sha256").update(`${token.length}:${token}`),
+      });
+    } else {
+      group.count += 1;
+      group.hash.update(`${token.length}:${token}`);
+    }
+  }
+
+  // Keep the existing 12-name cap and commutative overflow digest. Reordering
+  // unrelated parameter names is irrelevant; duplicates retain their order.
   const selected: string[] = [];
   let overflowCount = 0;
   let overflowSum = 0n;
@@ -28,10 +53,11 @@ function routeSelectors(query: URLSearchParams): string {
     overflowSum = (overflowSum + BigInt(`0x${hash}`)) & OVERFLOW_HASH_MASK;
     overflowCount += 1;
   };
-  for (const [rawName, value] of query) {
-    const name = rawName.trim().toLowerCase();
-    if (!NAVIGATION_SELECTOR_KEYS.has(name) || value.trim().length === 0) continue;
-    const selector = `${name}=${routeToken(value)}`;
+  for (const [name, group] of groups) {
+    const valueToken = group.count === 1
+      ? group.first
+      : routeToken(`ordered:${group.count}:${group.hash.digest("hex")}`);
+    const selector = `${name}=${valueToken}`;
     let insertionIndex = 0;
     while (insertionIndex < selected.length) {
       const current = selected[insertionIndex];

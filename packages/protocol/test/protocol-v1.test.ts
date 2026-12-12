@@ -173,6 +173,18 @@ describe("versioned protocol validation", () => {
     expect(parseTVDoctorReportV1(REPORT_V1)).toBe(REPORT_V1);
   });
 
+  it("accepts SHIFT_TAB in replay steps, assertions, and generated JSON schemas", () => {
+    const reverseFocusReplay: TVDoctorReplayV1 = {
+      ...REPLAY,
+      steps: [{ key: "TAB", repeat: 1 }, { key: "SHIFT_TAB", repeat: 1 }],
+      assertion: { ...REPLAY.assertion, action: "SHIFT_TAB" },
+    };
+
+    expect(parseTVDoctorReplayV1(jsonClone(reverseFocusReplay))).toEqual(reverseFocusReplay);
+    expect(TVDOCTOR_REPLAY_V1_JSON_SCHEMA.properties.steps.items.properties.key.enum).toContain("SHIFT_TAB");
+    expect(TVDOCTOR_REPLAY_V1_JSON_SCHEMA.properties.assertion.properties.action.enum).toContain("SHIFT_TAB");
+  });
+
   it("accepts all explicit artifact states", () => {
     for (const artifact of ARTIFACTS) {
       expect(parseArtifactDescriptor(jsonClone(artifact))).toEqual(artifact);

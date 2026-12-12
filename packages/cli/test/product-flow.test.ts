@@ -134,7 +134,9 @@ describe("guided product output", () => {
     expect(ANDROID_LAUNCH_WARMUP_MS).toBe(8_000);
     expect(ANDROID_TRAVERSAL_RESTORATION).toEqual({
       restorationMode: "verified-local",
+      directionalReplayHints: expect.any(Function),
       allowRootRestorationFallback: true,
+      continueAfterVerifiedReplayDivergence: true,
       refreshVisibleSelfLoops: false,
       replayActions: ["UP", "DOWN", "LEFT", "RIGHT", "SELECT"],
       replaySettling: ANDROID_ACTION_SETTLING,
@@ -142,6 +144,7 @@ describe("guided product output", () => {
     expect(ANDROID_TRAVERSAL_VERIFIED_LIVE_ONLY).toEqual({
       restorationMode: "verified-live-only",
       allowRootRestorationFallback: false,
+      continueAfterVerifiedReplayDivergence: false,
       refreshVisibleSelfLoops: false,
       replayActions: ["UP", "DOWN", "LEFT", "RIGHT", "SELECT"],
       replaySettling: ANDROID_ACTION_SETTLING,
@@ -229,7 +232,7 @@ describe("APK inspection", () => {
   });
 });
 
-describe("tvdoctor start", () => {
+describe("uiproof start", () => {
   it("refuses to hang when stdin is not interactive", async () => {
     const terminal: StartTerminal = {
       isInteractive: false,
@@ -249,7 +252,7 @@ describe("tvdoctor start", () => {
   });
 
   it("advertises the guided entry point", () => {
-    expect(HELP_TEXT).toContain("tvdoctor start");
+    expect(HELP_TEXT).toContain("uiproof start");
     expect(safeTarget("HTTPS://Example.COM")).toBe("https://example.com/");
   });
 
@@ -641,6 +644,34 @@ describe("Android traversal safety policy", () => {
     expect(recorder.records[0]?.decisions.find((decision) => decision.key === "BACK"))
       .toMatchObject({ disposition: "operator-gated", reasonCode: "root-back-boundary" });
   });
+
+  it("schedules scroll directions, media actions and non-root BACK at each distinct focus", async () => {
+    const snapshot = targetSnapshot("Open");
+    const focused = { ...snapshot.uiTree.value[0], bounds: { x: 0, y: 80, width: 60, height: 30 } };
+    const observed = {
+      ...snapshot,
+      uiTree: { status: "available", value: [
+        { ...focused, stableId: "above", focused: false, bounds: { x: 0, y: 0, width: 60, height: 30 } },
+        focused,
+      ] },
+    } as const;
+    const recorder = createAndroidTraversalPolicyRecorder({
+      targetPackage,
+      driver: {
+        getActiveMediaSession: async () => ({ status: "available", value: { packageName: targetPackage, active: true, playbackState: "playing" } }),
+        captureScreenshotFingerprint: async () => { throw new Error("rich semantics should not need a screenshot"); },
+      },
+    });
+    await recorder.actionsForState({
+      screenStateId: "root", focusStateId: "root-focus", snapshot: observed, defaultActions: [],
+    });
+    for (const focusStateId of ["other-a", "other-b"]) {
+      const actions = await recorder.actionsForState({
+        screenStateId: "other", focusStateId, snapshot: observed, defaultActions: [],
+      });
+      expect(actions).toEqual(expect.arrayContaining(["DOWN", "BACK", "PLAY"]));
+    }
+  });
 });
 
 describe("Android final target validation", () => {
@@ -725,6 +756,7 @@ describe("Android final target validation", () => {
     expect(evidence.termination).toEqual({
       reason: "driver-error",
       complete: false,
+      driverErrorCategory: "unclassified",
       detail: "Android traversal stopped at driver-error; raw device diagnostics were withheld.",
     });
     expect(JSON.stringify(evidence)).not.toContain("C:\\Users\\alice");
@@ -1413,7 +1445,7 @@ describe("Android device preflight", () => {
 
     expect(result.status).toBe("unavailable");
     expect(result.detail).toContain("not installed");
-    expect(calls).toEqual([["-s", "tv-1", "shell", "pm", "path", "org.tvdoctor.observer"]]);
+    expect(calls).toEqual([["-s", "tv-1", "shell", "pm", "list", "packages", "org.tvdoctor.observer"]]);
   });
 
   it("fails Observer readiness before touching the device when the packaged Observer asset is invalid", async () => {
@@ -1442,7 +1474,7 @@ describe("Android device preflight", () => {
       runAdb: async (_adb, arguments_) => {
         calls.push([...arguments_]);
         const command = arguments_.join(" ");
-        if (command.includes("pm path")) return { stdout: "package:/data/app/org.tvdoctor.observer/base.apk", stderr: "" };
+        if (command.includes("pm list packages")) return { stdout: "package:org.tvdoctor.observer", stderr: "" };
         if (command.includes("accessibility_enabled")) return { stdout: "0", stderr: "" };
         return { stdout: "null", stderr: "" };
       },
@@ -1458,23 +1490,28 @@ describe("Android device preflight", () => {
     })).toBe(true);
   });
 
-  it("reports Observer ready only when accessibility is globally enabled and the service is selected", async () => {
+  it.each([
+    ["com.example.other/.Service:org.tvdoctor.observer/.ObserverAccessibilityService", "ok"],
+    ["org.tvdoctor.observer/org.tvdoctor.observer.ObserverAccessibilityService", "ok"],
+    ["org.tvdoctor.observer/.OtherService", "unavailable"],
+    ["org.tvdoctor.observer.extra/.ObserverAccessibilityService", "unavailable"],
+  ])("checks the exact Observer component in %s", async (services, status) => {
     const result = await androidObserverPreflight("adb", "tv-1", {
       runAdb: async (_adb, arguments_) => {
         const command = arguments_.join(" ");
-        if (command.includes("pm path")) return { stdout: "package:/data/app/org.tvdoctor.observer/base.apk", stderr: "" };
+        if (command.includes("pm list packages")) return { stdout: "package:org.tvdoctor.observer", stderr: "" };
         if (command.includes("accessibility_enabled")) return { stdout: "1", stderr: "" };
         return {
-          stdout: "com.example.other/.Service:org.tvdoctor.observer/.ObserverAccessibilityService",
+          stdout: services,
           stderr: "",
         };
       },
     });
 
-    expect(result).toEqual({
-      status: "ok",
-      detail: "TVDoctor Observer is installed and accessibility access is enabled on tv-1.",
-    });
+    expect(result.status).toBe(status);
+    if (status === "ok") {
+      expect(result.detail).toBe("TVDoctor Observer is installed and accessibility access is enabled on tv-1.");
+    }
   });
 
   it("rejects invalid guided URLs without starting an audit", async () => {

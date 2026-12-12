@@ -1,0 +1,169 @@
+# SOURCE CHECKOUT example; copy this NEW file into .github/workflows/ of the
+# UIProof monorepo. It is NOT an action available in the published package.
+#
+# Run manually twice, on different code revisions:
+# 1. Choose `capture` on the ORIGINAL broken application. The QA command may
+#    exit 1 because it found actual defects. Save the run ID and artifact.
+# 2. Repair the application, then choose `accept` on the repaired revision and
+#    enter the earlier capture run ID. It downloads the unchanged original QA
+#    evidence, replays original defects with the public qa-accept engine, and
+#    makes a fresh bounded regression scan. Merely losing the original defect
+#    in the new scan can NEVER establish independently verified FIXED.
+#
+# Only use an isolated, authorised local test app. Original and new artifacts
+# may contain page screenshots, session state or other private app information.
+# Never publish the artifacts or enable untrusted PR execution without review.
+name: UIProof original QA and post-repair acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Capture original defects, or accept a repaired build against saved originals
+        required: true
+        type: choice
+        default: capture
+        options:
+          - capture
+          - accept
+      original_run_id:
+        description: Original capture workflow run ID (required for accept)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read # Download the explicitly chosen original artifact from this repository.
+
+jobs:
+  qa-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: "true"
+      FORCE_COLOR: "0"
+      TVDOCTOR_TARGET: http://127.0.0.1:4173/
+    steps:
+      - name: Checkout current UIProof source and authorised test app
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install locked source dependencies
+        run: npm ci
+
+      - name: Build UIProof CLI and local test application
+        run: npm run build
+
+      - name: Install matching Chromium
+        run: npx playwright install chromium --with-deps
+
+      - name: Start approved local web app and verify it is reachable
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run dev --workspace @tvdoctor/broken-streaming-web -- --port 4173 --strictPort > "$RUNNER_TEMP/tvdoctor-accept-app.log" 2>&1 &
+          ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --output /dev/null --max-time 2 "$TVDOCTOR_TARGET"; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            echo "The authorised local web app did not pass readiness checks." >&2
+            exit 4
+          fi
+
+      - name: Phase 1 — capture original QA evidence before making repairs
+        if: ${{ inputs.phase == 'capture' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tvdoctor-qa-ci.mjs \
+            --target "$TVDOCTOR_TARGET" \
+            --output "$RUNNER_TEMP/tvdoctor-original-qa"
+
+      - name: Always retain original QA evidence, including failed checks
+        if: ${{ always() && inputs.phase == 'capture' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-original-qa
+          path: ${{ runner.temp }}/tvdoctor-original-qa/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Validate explicit original capture run ID
+        if: ${{ inputs.phase == 'accept' }}
+        shell: bash
+        env:
+          ORIGINAL_RUN_ID: ${{ inputs.original_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ORIGINAL_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]] || [[ "$ORIGINAL_RUN_ID" == "$GITHUB_RUN_ID" ]]; then
+            echo "Acceptance requires the previous ORIGINAL capture workflow run ID." >&2
+            exit 2
+          fi
+
+      - name: Download original immutable QA evidence from previous run
+        if: ${{ inputs.phase == 'accept' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tvdoctor-original-qa
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.original_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tvdoctor-original-qa/
+
+      - name: Phase 2 — independent original replay and fresh regression gate
+        if: ${{ inputs.phase == 'accept' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tvdoctor-qa-accept-ci.mjs \
+            --original "$RUNNER_TEMP/tvdoctor-original-qa" \
+            --target "$TVDOCTOR_TARGET" \
+            --output "$RUNNER_TEMP/tvdoctor-acceptance"
+
+      - name: Retain unchanged downloaded original QA evidence on every outcome
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-original-qa-retained
+          path: ${{ runner.temp }}/tvdoctor-original-qa/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Retain new independent verification and fresh regression evidence
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-post-repair-verification
+          path: ${{ runner.temp }}/tvdoctor-acceptance/verification/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Retain fresh regression scan report and browser evidence
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-post-repair-regression
+          path: ${{ runner.temp }}/tvdoctor-acceptance/regression/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Retain acceptance verdict and any additional evidence on failure
+        if: ${{ always() && inputs.phase == 'accept' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-post-repair-acceptance
+          path: ${{ runner.temp }}/tvdoctor-acceptance/qa-accept.json
+          if-no-files-found: warn
+          retention-days: 14

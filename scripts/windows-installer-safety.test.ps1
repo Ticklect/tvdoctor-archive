@@ -42,13 +42,13 @@ if (process.env.TVDOCTOR_FAKE_CLI_LOG) {
   fs.appendFileSync(process.env.TVDOCTOR_FAKE_CLI_LOG, `${args.join(" ")}\n`);
 }
 if (args[0] === "--version") {
-  console.log("tvdoctor 0.1.0");
+  console.log("uiproof 0.1.0");
 } else if (args[0] === "doctor") {
-  console.log("TVDoctor environment diagnosis");
+  console.log("UIProof environment diagnosis");
 } else if (args[0] === "setup") {
   console.log("Chromium setup complete");
 } else {
-  console.log("TVDoctor");
+  console.log("UIProof");
 }
 '@ | Set-Content -LiteralPath (Join-Path $distRoot "bin.js") -Encoding UTF8
   @'
@@ -78,7 +78,7 @@ try {
   try {
     & (Join-Path $fakeRelease "install.ps1") -InstallRoot $unsafeInstall -CommandDirectory $commandDirectory
   } catch {
-    $installBlocked = $_.Exception.Message -like "*not owned by TVDoctor*"
+    $installBlocked = $_.Exception.Message -like "*not owned by UIProof*"
   }
   if (-not $installBlocked -or -not (Test-Path -LiteralPath $keep -PathType Leaf)) {
     throw "Installer did not preserve an existing unowned directory."
@@ -88,7 +88,7 @@ try {
   try {
     & (Join-Path $fakeRelease "uninstall.ps1") -InstallRoot $unsafeInstall -CommandDirectory $commandDirectory
   } catch {
-    $uninstallBlocked = $_.Exception.Message -like "*not owned by TVDoctor*"
+    $uninstallBlocked = $_.Exception.Message -like "*not owned by UIProof*"
   }
   if (-not $uninstallBlocked -or -not (Test-Path -LiteralPath $keep -PathType Leaf)) {
     throw "Uninstaller did not preserve an existing unowned directory."
@@ -102,7 +102,7 @@ try {
   try {
     & (Join-Path $fakeRelease "install.ps1") -InstallRoot $forgedInstall -CommandDirectory $forgedCommandDirectory
   } catch {
-    $forgedInstallBlocked = $_.Exception.Message -like "*not owned by TVDoctor*"
+    $forgedInstallBlocked = $_.Exception.Message -like "*not owned by UIProof*"
   }
   if (-not $forgedInstallBlocked -or -not (Test-Path -LiteralPath $forgedKeep -PathType Leaf)) {
     throw "Installer trusted a copied legacy sentinel for an arbitrary install directory."
@@ -111,25 +111,25 @@ try {
   try {
     & (Join-Path $fakeRelease "uninstall.ps1") -InstallRoot $forgedInstall -CommandDirectory $forgedCommandDirectory
   } catch {
-    $forgedUninstallBlocked = $_.Exception.Message -like "*not owned by TVDoctor*"
+    $forgedUninstallBlocked = $_.Exception.Message -like "*not owned by UIProof*"
   }
   if (-not $forgedUninstallBlocked -or -not (Test-Path -LiteralPath $forgedKeep -PathType Leaf)) {
     throw "Uninstaller trusted a copied legacy sentinel for an arbitrary install directory."
   }
 
-  $unrelatedLauncher = Join-Path $commandDirectory "tvdoctor.cmd"
+  $unrelatedLauncher = Join-Path $commandDirectory "uiproof.cmd"
   Set-Content -LiteralPath $unrelatedLauncher -Value "@echo off`r`necho unrelated" -Encoding ASCII
   $launcherCollisionBlocked = $false
   try {
     & (Join-Path $fakeRelease "install.ps1") -InstallRoot $collisionInstall -CommandDirectory $commandDirectory
   } catch {
-    $launcherCollisionBlocked = $_.Exception.Message -like "*tvdoctor.cmd*not owned*"
+    $launcherCollisionBlocked = $_.Exception.Message -like "*uiproof.cmd*not owned*"
   }
   if (-not $launcherCollisionBlocked) {
-    throw "Installer did not refuse an unrelated existing tvdoctor.cmd launcher."
+    throw "Installer did not refuse an unrelated existing uiproof.cmd launcher."
   }
   if ((Get-Content -LiteralPath $unrelatedLauncher -Raw) -notlike "*unrelated*") {
-    throw "Installer changed an unrelated existing tvdoctor.cmd launcher."
+    throw "Installer changed an unrelated existing uiproof.cmd launcher."
   }
 
   $oldCliLog = $env:TVDOCTOR_FAKE_CLI_LOG
@@ -143,7 +143,7 @@ try {
   } finally {
     $env:TVDOCTOR_FAKE_CLI_LOG = $oldCliLog
   }
-  $managedLauncher = Join-Path $managedCommandDirectory "tvdoctor.cmd"
+  $managedLauncher = Join-Path $managedCommandDirectory "uiproof.cmd"
   $managedSentinelPath = Join-Path $managedInstall ".tvdoctor-install.json"
   $managedSentinel = Get-Content -LiteralPath $managedSentinelPath -Raw | ConvertFrom-Json
   if ([string]$managedSentinel.installRoot -ne [IO.Path]::GetFullPath($managedInstall) -or
@@ -193,7 +193,7 @@ exit 1
   }
 
   & (Join-Path $fakeRelease "install.ps1") -InstallRoot $npmAbsentInstall -CommandDirectory $npmAbsentCommandDirectory *> $null
-  $npmAbsentLauncher = Join-Path $npmAbsentCommandDirectory "tvdoctor.cmd"
+  $npmAbsentLauncher = Join-Path $npmAbsentCommandDirectory "uiproof.cmd"
   $oldPath = $env:PATH
   try {
     $env:PATH = "$env:SystemRoot\System32$([IO.Path]::PathSeparator)$env:SystemRoot"
@@ -206,7 +206,7 @@ exit 1
   }
 
   & (Join-Path $fakeRelease "install.ps1") -InstallRoot $reinstallRoot -CommandDirectory $reinstallCommandDirectory *> $null
-  $reinstallLauncher = Join-Path $reinstallCommandDirectory "tvdoctor.cmd"
+  $reinstallLauncher = Join-Path $reinstallCommandDirectory "uiproof.cmd"
   $reinstallMarker = Join-Path $reinstallRoot "preserve-until-reinstall-approved.txt"
   Set-Content -LiteralPath $reinstallMarker -Value "preserve" -Encoding ASCII
   $movedReinstallBlocked = $false
@@ -227,7 +227,7 @@ exit 1
   & (Join-Path $fakeRelease "uninstall.ps1") -InstallRoot $reinstallRoot *> $null
 
   & (Join-Path $fakeRelease "install.ps1") -InstallRoot $tamperedInstall -CommandDirectory $tamperedCommandDirectory *> $null
-  $tamperedLauncher = Join-Path $tamperedCommandDirectory "tvdoctor.cmd"
+  $tamperedLauncher = Join-Path $tamperedCommandDirectory "uiproof.cmd"
   $tamperedMarker = Join-Path $tamperedInstall "preserve-on-blocked-reinstall.txt"
   Set-Content -LiteralPath $tamperedMarker -Value "preserve" -Encoding ASCII
   Add-Content -LiteralPath $tamperedLauncher -Value "echo tampered" -Encoding ASCII
@@ -235,7 +235,7 @@ exit 1
   try {
     & (Join-Path $fakeRelease "install.ps1") -InstallRoot $tamperedInstall -CommandDirectory $tamperedCommandDirectory *> $null
   } catch {
-    $tamperedReinstallBlocked = $_.Exception.Message -like "*tvdoctor.cmd*not owned*"
+    $tamperedReinstallBlocked = $_.Exception.Message -like "*uiproof.cmd*not owned*"
   }
   if (-not $tamperedReinstallBlocked -or -not (Test-Path -LiteralPath $tamperedMarker -PathType Leaf)) {
     throw "Installer trusted a launcher whose recorded ownership hash no longer matched."
@@ -304,14 +304,14 @@ exit 1
     version = "0.1.0"
     installRoot = [IO.Path]::GetFullPath($ownedInstall)
     commandDirectory = [IO.Path]::GetFullPath($commandDirectory)
-    launcherPath = [IO.Path]::GetFullPath((Join-Path $commandDirectory "tvdoctor.cmd"))
+    launcherPath = [IO.Path]::GetFullPath((Join-Path $commandDirectory "uiproof.cmd"))
   } | ConvertTo-Json
   $ownedSentinel |
     Set-Content -LiteralPath (Join-Path $ownedInstall ".tvdoctor-install.json") -Encoding UTF8
   Set-Content -LiteralPath (Join-Path $ownedInstall "owned.txt") -Value "owned" -Encoding ASCII
   & (Join-Path $fakeRelease "uninstall.ps1") -InstallRoot $ownedInstall -CommandDirectory $commandDirectory
   if (Test-Path -LiteralPath $ownedInstall) {
-    throw "Uninstaller did not remove a sentinel-owned TVDoctor directory."
+    throw "Uninstaller did not remove a sentinel-owned UIProof directory."
   }
 
   Write-Host "Windows installer ownership safety: PASS"

@@ -3,6 +3,9 @@
   "compilerOptions": {
     "outDir": "dist",
     "rootDir": "src",
+    "types": [
+      "node"
+    ],
     "tsBuildInfoFile": "../../.cache/tsbuildinfo/protocol.tsbuildinfo"
   },
   "include": [

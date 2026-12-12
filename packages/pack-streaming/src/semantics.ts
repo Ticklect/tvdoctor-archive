@@ -1,8 +1,17 @@
-import type {
-  FocusTarget,
-  StateSnapshot,
-  UiNodeSnapshot,
+import {
+  flattenUiTree as flattenSharedUiTree,
+  normaliseUiText,
+  restrictToDeepestModalSurface,
+  type FlatUiNode,
+  type FocusTarget,
+  type StateSnapshot,
+  type UiNodeSnapshot,
 } from "@tvdoctor/protocol";
+import {
+  assertBoundedSemanticText,
+  focusedSemanticEntry,
+  semanticFocusMatchesNode,
+} from "@tvdoctor/core";
 import type { StreamingElementDescriptor } from "./types.js";
 
 export const STREAMING_DESTRUCTIVE_ACTION_TERMS = [
@@ -40,11 +49,7 @@ const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
   "treeitem",
 ]);
 
-export interface SemanticNodeEntry {
-  readonly node: UiNodeSnapshot;
-  readonly ancestors: readonly UiNodeSnapshot[];
-  readonly order: number;
-}
+export type SemanticNodeEntry = FlatUiNode;
 
 export interface RankedSemanticCandidate extends SemanticNodeEntry {
   readonly score: number;
@@ -80,23 +85,11 @@ export interface PlaybackProgressObservation {
 }
 
 function assertBoundedText(value: unknown, label: string): asserts value is string | null | undefined {
-  if (value !== null && value !== undefined && typeof value !== "string") {
-    throw new TypeError(`${label} must be a string, null, or undefined.`);
-  }
-  if (typeof value === "string" && value.length > STREAMING_UI_TREE_LIMITS.maxTextLength) {
-    throw new RangeError(`${label} exceeded the streaming semantic text limit.`);
-  }
+  assertBoundedSemanticText(value, label, STREAMING_UI_TREE_LIMITS.maxTextLength, "streaming");
 }
 
 export function normaliseSemanticText(value: string | null | undefined): string {
-  if (typeof value === "string" && value.length > MAX_NORMALISED_SEMANTIC_INPUT) {
-    throw new RangeError("Semantic text exceeded the bounded normalisation input limit.");
-  }
-  return value?.normalize("NFKC")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
-    .replace(/\s+/gu, " ") ?? "";
+  return normaliseUiText(value, MAX_NORMALISED_SEMANTIC_INPUT);
 }
 
 function nodeOwnText(node: UiNodeSnapshot): string {
@@ -126,60 +119,9 @@ export function describeStreamingElement(node: UiNodeSnapshot): StreamingElement
 }
 
 export function flattenUiTree(nodes: readonly UiNodeSnapshot[]): readonly SemanticNodeEntry[] {
-  if (!Array.isArray(nodes)) throw new TypeError("The UI tree roots must be an array.");
-  if (nodes.length > STREAMING_UI_TREE_LIMITS.maxNodes) {
-    throw new RangeError("The UI tree exceeded the streaming semantic node limit.");
-  }
-  const result: SemanticNodeEntry[] = [];
-  const visited = new Set<UiNodeSnapshot>();
-  const pending: {
-    readonly node: UiNodeSnapshot;
-    readonly ancestors: readonly UiNodeSnapshot[];
-    readonly depth: number;
-  }[] = [];
-  let scheduled = nodes.length;
-  for (let index = nodes.length - 1; index >= 0; index -= 1) {
-    const node = nodes[index];
-    if (node !== undefined) pending.push({ node, ancestors: [], depth: 0 });
-  }
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (current === undefined) break;
-    const { node, ancestors, depth } = current;
-    if (typeof node !== "object" || node === null || !Array.isArray(node.children)) {
-      throw new TypeError("The UI tree contained a malformed node.");
-    }
-    if (visited.has(node)) {
-      throw new RangeError("The UI tree contained a repeated or cyclic node reference.");
-    }
-    if (depth > STREAMING_UI_TREE_LIMITS.maxDepth) {
-      throw new RangeError("The UI tree exceeded the streaming semantic depth limit.");
-    }
-    visited.add(node);
-    assertBoundedText(node.stableId, "UI node stableId");
-    assertBoundedText(node.role, "UI node role");
-    assertBoundedText(node.name, "UI node name");
-    assertBoundedText(node.text, "UI node text");
-    result.push({ node, ancestors, order: result.length });
-    if (node.children.length > STREAMING_UI_TREE_LIMITS.maxNodes) {
-      throw new RangeError("The UI tree exceeded the streaming semantic node limit.");
-    }
-    if (node.children.length > 0 && depth >= STREAMING_UI_TREE_LIMITS.maxDepth) {
-      throw new RangeError("The UI tree exceeded the streaming semantic depth limit.");
-    }
-    scheduled += node.children.length;
-    if (scheduled > STREAMING_UI_TREE_LIMITS.maxNodes) {
-      throw new RangeError("The UI tree exceeded the streaming semantic node limit.");
-    }
-    const childAncestors = [...ancestors, node];
-    for (let index = node.children.length - 1; index >= 0; index -= 1) {
-      const child = node.children[index];
-      if (child !== undefined) {
-        pending.push({ node: child, ancestors: childAncestors, depth: depth + 1 });
-      }
-    }
-  }
-  return result;
+  return flattenSharedUiTree(nodes, STREAMING_UI_TREE_LIMITS, {
+    scope: "streaming semantic", allowUndefinedText: true,
+  });
 }
 
 function availableEntries(snapshot: StateSnapshot): readonly SemanticNodeEntry[] {
@@ -188,14 +130,7 @@ function availableEntries(snapshot: StateSnapshot): readonly SemanticNodeEntry[]
 
 /** Restricts matching to the deepest visible modal surface when one exists. */
 export function activeSurfaceEntries(snapshot: StateSnapshot): readonly SemanticNodeEntry[] {
-  const entries = availableEntries(snapshot);
-  const modalEntries = entries.filter((entry) => entry.node.visible === true && entry.node.modal === true);
-  if (modalEntries.length === 0) return entries;
-  const modal = [...modalEntries].sort((left, right) => (
-    right.ancestors.length - left.ancestors.length || left.order - right.order
-  ))[0];
-  if (modal === undefined) return entries;
-  return entries.filter((entry) => entry.node === modal.node || entry.ancestors.includes(modal.node));
+  return restrictToDeepestModalSurface(availableEntries(snapshot));
 }
 
 export function isInteractiveNode(node: UiNodeSnapshot): boolean {
@@ -426,6 +361,22 @@ export function rankSemanticCandidates(
   snapshot: StateSnapshot,
   target: StreamingSemanticTarget,
 ): readonly RankedSemanticCandidate[] {
+  // Tie-breaking must be deterministic, but a large row of equally scored
+  // controls previously normalised each label and its ancestors on every
+  // sort comparison. Each snapshot's candidate keys are immutable here.
+  const sortKeys = new Map<UiNodeSnapshot, { own: string; role: string; context: string }>();
+  const sortKey = (candidate: RankedSemanticCandidate) => {
+    let keys = sortKeys.get(candidate.node);
+    if (keys === undefined) {
+      keys = {
+        own: nodeOwnText(candidate.node),
+        role: normaliseSemanticText(candidate.node.role),
+        context: semanticContext(candidate),
+      };
+      sortKeys.set(candidate.node, keys);
+    }
+    return keys;
+  };
   return activeSurfaceEntries(snapshot)
     .map((entry): RankedSemanticCandidate | null => {
       const score = targetScore(target, entry);
@@ -437,43 +388,22 @@ export function rankSemanticCandidates(
     })
     .filter((entry): entry is RankedSemanticCandidate => entry !== null)
     .sort((left, right) => {
-      const leftOwn = nodeOwnText(left.node);
-      const rightOwn = nodeOwnText(right.node);
-      const leftContext = semanticContext(left);
-      const rightContext = semanticContext(right);
-      return right.score - left.score
-        || leftOwn.localeCompare(rightOwn, "en")
-        || normaliseSemanticText(left.node.role).localeCompare(normaliseSemanticText(right.node.role), "en")
-        || leftContext.localeCompare(rightContext, "en")
+      if (left.score !== right.score) return right.score - left.score;
+      const leftKeys = sortKey(left);
+      const rightKeys = sortKey(right);
+      return leftKeys.own.localeCompare(rightKeys.own, "en")
+        || leftKeys.role.localeCompare(rightKeys.role, "en")
+        || leftKeys.context.localeCompare(rightKeys.context, "en")
         || left.order - right.order;
     });
 }
 
 export function focusMatchesNode(focus: FocusTarget | null, node: UiNodeSnapshot): boolean {
-  if (focus?.stableId === undefined || node.stableId === null || focus.stableId !== node.stableId) {
-    return false;
-  }
-  const roleMatches = focus.role === undefined
-    || (node.role !== null
-      && normaliseSemanticText(focus.role) === normaliseSemanticText(node.role));
-  const nodeName = node.name ?? node.text;
-  const nameMatches = focus.name === undefined
-    || (nodeName !== null
-      && normaliseSemanticText(focus.name) === normaliseSemanticText(nodeName));
-  return roleMatches && nameMatches;
+  return semanticFocusMatchesNode(focus, node, MAX_NORMALISED_SEMANTIC_INPUT);
 }
 
 export function focusedEntry(snapshot: StateSnapshot): SemanticNodeEntry | null {
-  if (snapshot.focusedElement.status !== "available") return null;
-  const focus = snapshot.focusedElement.value;
-  if (focus === null) return null;
-  if (focus.stableId === undefined) return null;
-  const stableIdMatches = availableEntries(snapshot).filter((entry) => (
-    entry.node.stableId === focus.stableId
-  ));
-  if (stableIdMatches.length !== 1) return null;
-  const match = stableIdMatches[0];
-  return match !== undefined && focusMatchesNode(focus, match.node) ? match : null;
+  return focusedSemanticEntry(snapshot, availableEntries(snapshot), MAX_NORMALISED_SEMANTIC_INPUT);
 }
 
 export function focusedCandidate(
@@ -482,10 +412,16 @@ export function focusedCandidate(
 ): RankedSemanticCandidate | null {
   const focused = focusedEntry(snapshot);
   if (focused === null) return null;
-  const matches = rankSemanticCandidates(snapshot, target).filter((candidate) => (
-    candidate.node === focused.node
-  ));
-  return matches.length === 1 ? matches[0] ?? null : null;
+  // A focused control only needs its own semantic score. Ranking and sorting
+  // every unrelated visible control on the screen cannot affect this result.
+  const active = activeSurfaceEntries(snapshot).find((entry) => entry.node === focused.node);
+  if (active === undefined) return null;
+  const score = targetScore(target, active);
+  return score === null ? null : {
+    ...active,
+    score,
+    descriptor: describeStreamingElement(active.node),
+  };
 }
 
 export function nodeMatchesStreamingDescriptor(

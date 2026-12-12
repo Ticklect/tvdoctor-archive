@@ -1,20 +1,20 @@
-# Benchmarking TVDoctor
+# Benchmarking UIProof
 
-TVDoctor has three different kinds of validation evidence. Keep them separate:
+UIProof has three different kinds of validation evidence. Keep them separate:
 seeded fixture validation, synthetic stress validation, and real-app validation.
 They answer different questions and must not be collapsed into one "accuracy"
 number.
 
 ## 1. Seeded fixture validation
 
-**Question:** does TVDoctor reliably discover and diagnose known remote-navigation
+**Question:** does UIProof reliably discover and diagnose known remote-navigation
 failures in a controlled app without reading the answers?
 
 Northstar and the Android fixture contain deliberate defects with machine-readable
 expected outcomes. Product code must not read those manifests, hidden defect IDs,
 or stored navigation routes. A valid fixture result records at least:
 
-- TVDoctor version/commit;
+- UIProof version/commit;
 - fixture version or commit;
 - selected mode and effective budgets;
 - discovered screen/focus/action counts;
@@ -42,7 +42,7 @@ real-app compatibility result.
 
 ## 3. Real-app validation
 
-**Question:** what happens when the current TVDoctor build scans an actual app it
+**Question:** what happens when the current UIProof build scans an actual app it
 was not designed around?
 
 A useful real-app run is an observation, not a certification. Record enough
@@ -51,7 +51,7 @@ context to make the result auditable:
 1. **Target identity:** app/site name, public version/build when known, package or
    authorised URL identity, and a hash for any locally preserved APK used in the
    run.
-2. **Environment:** TVDoctor version/commit, OS, browser or Android API level,
+2. **Environment:** UIProof version/commit, OS, browser or Android API level,
    emulator/device model, viewport/display facts that materially affect focus,
    and driver version.
 3. **Initial state:** signed-in/signed-out state, profile, consent/setup state,
@@ -117,9 +117,9 @@ budgets, writing to fresh, separate output folders:
 
 ```powershell
 $env:TVDOCTOR_WEB_NAV_RESTORATION = 'root-only'
-tvdoctor scan 'https://example.test/app' --output 'artifacts/compare-root'
+uiproof scan 'https://example.test/app' --output 'artifacts/compare-root'
 $env:TVDOCTOR_WEB_NAV_RESTORATION = 'verified-local'
-tvdoctor scan 'https://example.test/app' --output 'artifacts/compare-local'
+uiproof scan 'https://example.test/app' --output 'artifacts/compare-local'
 Remove-Item Env:TVDOCTOR_WEB_NAV_RESTORATION
 ```
 
@@ -212,7 +212,7 @@ npm run benchmark:real-app -- run \
 ```
 
 Copy the template first and replace its example targets. The runner invokes only
-the TVDoctor CLI with structured arguments; the manifest cannot supply an
+the UIProof CLI with structured arguments; the manifest cannot supply an
 arbitrary shell command. Web runs store the report target at origin scope by
 default, while replay receives the authorised URL directly from the local
 manifest.
@@ -245,14 +245,14 @@ it deliberately does not manufacture a cross-app accuracy or certification rate.
 The analyzer also verifies that the manifest name and SHA-256 match the exact
 manifest recorded by the run. It refuses a changed manifest instead of silently
 joining new case metadata to old measurements. `analysis.json` records the raw
-run SHA-256 plus the recorded TVDoctor/runtime/timestamp provenance without
+run SHA-256 plus the recorded UIProof/runtime/timestamp provenance without
 embedding a machine-local absolute run path.
 
 For a public benchmark, start with a **public-safe manifest**: do not put
 credentials, private application URLs, sensitive device identifiers, or local
 paths you cannot disclose into the manifest you intend to publish. Then run from
 a clean reviewed commit and archive the exact manifest, `benchmark-run.json`, any
-manual-review JSON, and `analysis.json` together. The raw run records the TVDoctor
+manual-review JSON, and `analysis.json` together. The raw run records the UIProof
 package version, commit, and dirty-tree state. Treat `dirty: true`, a missing
 commit, or missing/manual-review evidence as an evidence limitation rather than
 editing generated benchmark files after the run. Review the bundle under the

@@ -34,16 +34,17 @@ describe("doctor report presentation", () => {
 
   it("puts exact blocker remediation below the matrix", () => {
     const report: DoctorReport = {
-      project: { status: "ok", detail: "TVDoctor command-line audit" },
+      project: { status: "ok", detail: "UIProof command-line audit" },
       runtime: { status: "unsupported", detail: "v23.0.0 (unsupported; requires supported range)" },
       host: { status: "ok", detail: "win32 x64" },
-      drivers: { status: "unavailable", detail: "Chromium is unavailable. Run \"tvdoctor setup\" and try again." },
+      drivers: { status: "unavailable", detail: "Chromium is unavailable. Run \"uiproof setup\" and try again." },
       audits: { status: "ok", detail: "ready" },
       androidAdb: { status: "ok", detail: "ADB ready" },
       androidBuildTools: { status: "ok", detail: "aapt2 ready" },
       androidDevice: { status: "ok", detail: "Google TV" },
       androidObserver: { status: "ok", detail: "Observer ready" },
       android: { status: "ok", detail: "ready" },
+      roku: { status: "unsupported", detail: "UIProof does not yet ship a supported Roku CLI product path (library adapter only; no device discovery)." },
       ai: { status: "ok", detail: "not required" },
     };
 
@@ -51,6 +52,6 @@ describe("doctor report presentation", () => {
     expect(rendered).toContain("Web        UNSUPPORTED  v23.0.0 (unsupported; requires supported range)");
     expect(rendered).toContain("Android TV UNSUPPORTED  v23.0.0 (unsupported; requires supported range)");
     expect(rendered).toContain("- Node.js: v23.0.0 (unsupported; requires supported range)");
-    expect(rendered).toContain("- Web / Chromium: Chromium is unavailable. Run \"tvdoctor setup\" and try again.");
+    expect(rendered).toContain("- Web / Chromium: Chromium is unavailable. Run \"uiproof setup\" and try again.");
   });
 });

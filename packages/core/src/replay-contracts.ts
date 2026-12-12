@@ -162,6 +162,7 @@ export interface ReplayEvidenceHooks {
 }
 
 export interface ReplayExecutionOptions {
+  readonly originalModalWitness?: ModalReplayWitness;
   readonly budgets?: Partial<ReplayExecutionBudgets>;
   readonly signal?: AbortSignal;
   /** Recheck a candidate modal-focus fix across a short settled observation window. */
@@ -171,6 +172,20 @@ export interface ReplayExecutionOptions {
   readonly evidence?: ReplayEvidenceHooks;
   /** Injectable monotonic clock for deterministic hosts and tests. */
   readonly now?: () => number;
+}
+
+export type ModalReplayIdentity = readonly [string | null, string | null, string | null];
+export interface ModalReplayControlWitness {
+  readonly identity: ModalReplayIdentity;
+  readonly ancestors: readonly ModalReplayIdentity[];
+}
+export interface ModalReplayWitness {
+  readonly route: string;
+  readonly modal: ModalReplayIdentity;
+  readonly source: ModalReplayIdentity;
+  readonly ancestors: readonly ModalReplayIdentity[];
+  /** Eligible controls from the sealed original before snapshot. */
+  readonly originalControls?: readonly ModalReplayControlWitness[];
 }
 
 export const REPLAY_EXECUTION_STATUSES = ["reproduced", "fixed", "inconclusive", "error"] as const;

@@ -10,11 +10,11 @@ const environment: RuntimeEnvironment = {
   nodeVersion: "v24.18.0", platform: "linux", architecture: "x64",
 };
 const temporaryRoots: string[] = [];
-const auditSummary = "# TVDoctor CI: PASSED\n\nRun: **completed** · Findings: **0**\n";
+const auditSummary = "# UIProof CI: PASSED\n\nRun: **completed** · Findings: **0**\n";
 const auditJunit = [
   '<?xml version="1.0" encoding="UTF-8"?>',
   '<testsuites tests="1" failures="0" errors="0">',
-  '  <testsuite name="TVDoctor" tests="1" failures="0" errors="0" time="0.100">',
+  '  <testsuite name="UIProof" tests="1" failures="0" errors="0" time="0.100">',
   '    <testcase classname="tvdoctor" name="audit completed"/>',
   "  </testsuite>",
   "</testsuites>",
@@ -62,7 +62,7 @@ describe("CI baseline export verdicts", () => {
     await expect(reconcileCiBaselineExports(root, join(root, "report.json"), comparison(status))).resolves.toBe(true);
     const summary = await readFile(join(root, "exports", "ci-summary.md"), "utf8");
     const junit = await readFile(join(root, "exports", "junit.xml"), "utf8");
-    expect(summary).toContain(`# TVDoctor CI: ${headline}`);
+    expect(summary).toContain(`# UIProof CI: ${headline}`);
     expect(summary).toContain("Run: **completed** · Findings: **0**");
     expect(summary).toContain(`- Status: **${status.toUpperCase()}**`);
     expect(junit).toContain(xmlCounts);
@@ -99,7 +99,7 @@ describe("CI baseline export verdicts", () => {
     expect(code).toBe(1);
     const summary = await readFile(join(root, "exports", "ci-summary.md"), "utf8");
     const junit = await readFile(join(root, "exports", "junit.xml"), "utf8");
-    expect(summary).not.toContain("# TVDoctor CI: PASSED");
+    expect(summary).not.toContain("# UIProof CI: PASSED");
     expect(junit).toContain(status === "regressed" ? 'failures="1"' : 'errors="1"');
   });
 });

@@ -45,7 +45,7 @@ export interface DriverConformanceOptions {
   readonly app?: AppReference;
   /** Optional non-destructive reset to exercise after the initial snapshot. */
   readonly resetStrategy?: DriverConformanceResetStrategy;
-  /** Exact caller-supplied input sequence. TVDoctor never adds keys to this list. */
+  /** Exact caller-supplied input sequence. UIProof never adds keys to this list. */
   readonly remoteKeys?: readonly RemoteKey[];
   readonly expectations?: DriverConformanceExpectations;
   readonly signal?: AbortSignal;

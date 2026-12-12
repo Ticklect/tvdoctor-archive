@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>UIProof keyboard modal focus leak fixture</title>
+  </head>
+  <body>
+    <main>
+      <div role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h1 id="modal-title">Test dialog</h1>
+        <p>This intentionally broken fixture leaves keyboard focus uncontained.</p>
+        <button id="modal-confirm" type="button">Confirm</button>
+      </div>
+      <button id="page-action" type="button">Background page action</button>
+    </main>
+    <script>
+      document.getElementById('modal-confirm').focus();
+    </script>
+  </body>
+</html>

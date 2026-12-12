@@ -111,7 +111,8 @@ export interface InspectReportOptions {
   readonly maxFindings?: number;
 }
 
-function display(value: string, limit: number): string {
+/** Bounded, control-safe display text for untrusted runtime observations. */
+export function display(value: string, limit: number): string {
   // Runtime observations are untrusted data. Keep JSON / terminal output bounded.
   return Array.from(value, (character) => {
     const point = character.codePointAt(0) ?? 0;

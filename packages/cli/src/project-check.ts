@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { parseJourney } from "./journey.js";
-import { parseTVDoctorReportJson, REPORT_SCHEMA_VERSION_V1 } from "@tvdoctor/protocol";
+import { parseTVDoctorReportJson, REPORT_SCHEMA_VERSION_V1, type ReportCoverageSummary } from "@tvdoctor/protocol";
+import { validateProjectCheckEvidence } from "./project-check-evidence.js";
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_JOURNEY_BYTES = 64 * 1024;
@@ -310,6 +311,16 @@ function boundedCount(value: unknown): number {
 
 type ProtectedProjectFailure = "protected-route-redirected" | "protected-content-unproven";
 
+/** Failed preparation can consume actions without producing any scan coverage. */
+function validPreparationActionLedger(coverage: ReportCoverageSummary): boolean {
+  const { actionsSent, budget } = coverage;
+  if (budget.maxActions === null) return actionsSent === 0 && budget.exhausted.length === 0;
+  return Number.isSafeInteger(actionsSent) && actionsSent >= 0
+    && Number.isSafeInteger(budget.maxActions) && budget.maxActions >= actionsSent
+    && (budget.exhausted.length === 0
+      || (budget.exhausted.length === 1 && budget.exhausted[0] === "actions"));
+}
+
 /**
  * The child cannot assert its own authentication failure reason. Only the
  * canonical source report for the exact target/mode can classify the route.
@@ -338,9 +349,8 @@ export async function inspectProtectedProjectFailure(
       && report.coverage.screenStatesDiscovered === 0
       && report.coverage.focusStatesDiscovered === 0
       && report.coverage.transitionsTested === 0
-      && report.coverage.actionsSent === 0
+      && validPreparationActionLedger(report.coverage)
       && report.coverage.packs.length > 0
-      && report.coverage.budget.exhausted.length === 0
       && report.coverage.packs.every((pack) => pack.status === "partial");
     if (!valid) return null;
     if (report.target.environment["outcome"] === "project-route-inconclusive") {
@@ -408,11 +418,9 @@ export async function inspectAuthenticatedJourneyFailure(
       && report.coverage.screenStatesDiscovered === 0
       && report.coverage.focusStatesDiscovered === 0
       && report.coverage.transitionsTested === 0
-      && report.coverage.actionsSent === 0
+      && validPreparationActionLedger(report.coverage)
       && report.coverage.packs.length > 0
       && report.coverage.packs.every((pack) => pack.status === "skipped")
-      && report.coverage.budget.exhausted.length === 0
-      && report.coverage.budget.maxActions === null
       && report.coverage.budget.maxStates === null
       && report.coverage.budget.maxDepth === null
       && report.coverage.budget.maxDurationMs === null;
@@ -425,6 +433,7 @@ async function inspectCheckOutput(
   expectedTarget: string,
   mode: ProjectManifestV1["mode"],
   protectedJourney: boolean,
+  policy: { failOn: FailureThreshold; interactions: boolean; journeyHash?: string; authReady?: NonNullable<ProjectRouteV1["authReady"]> },
 ): Promise<{ status: RouteStatus; counts: [number, number, number]; report: boolean; reason: string | null }> {
   if (typeof run.stdout !== "string" || run.stdout.length > MAX_CHECK_STDOUT
     || !Number.isInteger(run.exitCode) || run.exitCode < 0 || run.exitCode > 4) {
@@ -489,12 +498,10 @@ async function inspectCheckOutput(
     return { status: "INCONCLUSIVE", counts: [0, 0, 0], report: false, reason: "incomplete-check-evidence" };
   }
   try {
-    const meta = await lstat(reportPath);
-    if (!meta.isFile() || meta.isSymbolicLink() || meta.size < 1 || meta.size > 16 * 1024 * 1024) {
-      throw new Error("Invalid report artifact.");
-    }
+    await validateProjectCheckEvidence(join(outputPath, "report.json"), expectedTarget, mode, policy,
+      scanResult, triageRecord, counts, checkStatus);
   } catch {
-    return { status: "INCONCLUSIVE", counts: [0, 0, 0], report: false, reason: "missing-check-report" };
+    return { status: "INCONCLUSIVE", counts: [0, 0, 0], report: false, reason: "invalid-check-report" };
   }
   const status: RouteStatus = run.exitCode === 1
     && (checkStatus === "FINDINGS" || checkStatus === "REGRESSED") ? "FINDINGS"
@@ -553,7 +560,7 @@ export async function runProjectCheck(options: ProjectCheckOptions): Promise<Pro
   const root = resolve(options.outputRoot);
   try {
     // Match the existing check command's `Tests/...` default when this is the
-    // first TVDoctor run on a fresh checkout. Only the parent is recursive;
+    // first UIProof run on a fresh checkout. Only the parent is recursive;
     // the actual output directory remains strictly create-only.
     await mkdir(dirname(root), { recursive: true });
     await mkdir(root, { mode: 0o700 });
@@ -601,7 +608,11 @@ export async function runProjectCheck(options: ProjectCheckOptions): Promise<Pro
       continue;
     }
     const result = await inspectCheckOutput(execution, routeOutput, target, manifest.mode,
-      route.journeyEnv !== undefined && route.authReady !== undefined);
+      route.journeyEnv !== undefined && route.authReady !== undefined, {
+        failOn: manifest.failOn, interactions: manifest.interactions,
+        ...(route.authReady === undefined ? {} : { authReady: route.authReady }),
+        ...(journeys.has(route.id) ? { journeyHash: parseJourney(JSON.parse(journeys.get(route.id)?.toString("utf8") ?? "null") as unknown).sha256 } : {}),
+      });
     routes.push({ id: route.id, status: result.status,
       exitCode: result.status === "INCONCLUSIVE" && execution.exitCode === 0 ? 3 : execution.exitCode,
       verified: result.counts[0], review: result.counts[1], untested: result.counts[2],

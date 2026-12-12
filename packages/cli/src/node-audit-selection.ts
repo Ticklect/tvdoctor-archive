@@ -155,7 +155,7 @@ export function partialRunDetails(
     if (deferred > 0) {
       details.push(`BOUNDED-INCOMPLETE: navigation deferred ${String(deferred)} repetition-compressed focus state${deferred === 1 ? "" : "s"}; this coverage remains untested.`);
     }
-    if (!navigation.termination.complete) {
+    if (!navigation.termination.complete && navigation.termination.reason !== "repetition-deferred") {
       if (navigation.termination.reason === "max-duration") {
         details.push(`BOUNDED-INCOMPLETE: navigation reached its ${String(navigation.budgets.maxDurationMs / 1_000)}-second safety ceiling with ${String(navigation.termination.remainingFrontierEntries ?? 0)} frontier entries and about ${String(navigation.termination.remainingCandidateActions ?? 0)} candidate actions remaining.`);
       } else if (navigation.termination.reason === "prepared-state-diverged") {

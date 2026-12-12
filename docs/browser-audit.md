@@ -1,8 +1,8 @@
 # Browser audit workflows (unreleased source checkout)
 
-TVDoctor is a local-first navigation and evidence tool. Browser capabilities
+UIProof is a local-first navigation and evidence tool. Browser capabilities
 described here are implemented in the **current source checkout**, not the
-published v0.1.0 Windows ZIP or an npm-registry package. TVDoctor never
+published v0.1.0 Windows ZIP or an npm-registry package. UIProof never
 certifies an entire site clean simply because a bounded scan found no issues.
 
 For an install-to-scan-to-evidence Windows PowerShell guide, including real
@@ -16,45 +16,64 @@ With Node 22.13+ or 24 and npm installed, from the repository root:
 ```sh
 npm ci
 npm run build:packages
-npm run tvdoctor -- setup
+npm run uiproof -- setup
 npm run ui
 ```
 
-Open the local URL printed by TVDoctor. Choose **Navigation**, **Website
+Open the local URL printed by UIProof. Choose **Navigation**, **Website
 routes**, or **Responsive layout review**, then paste a URL for a website you
 own or have permission to test. The dashboard serves only on `127.0.0.1` and
 requires same-origin requests with a local CSRF token. Reports stay on disk.
 
-For a controlled target, run `node fixtures/reliability-lab-v2/server.mjs`
-in a second terminal and open `http://127.0.0.1:4191/knowledge`. The paired
-`/knowledge-fixed` route serves the repaired variant. [Local fixture guide](../fixtures/reliability-lab-v2/README.md)
+To use the controlled broken/fixed streaming-style test site, start it in a
+second terminal with `npm run playground`, then open
+`http://127.0.0.1:5173/navigation-playground.html` or append `?fixed=1`.
+The fixed query parameter is for direct fixture comparison; the static site
+crawler intentionally **does not** discover URLs with query strings.
+
+For a more realistic local test, start `node fixtures/reliability-lab/server.mjs`
+in another terminal. It serves three deliberately broken applications plus
+queryless `-fixed` routes on port 4187. See the [controlled reliability lab](../fixtures/reliability-lab/README.md)
+for their expected browser bugs, exact scan commands, incomplete coverage and
+repaired counterparts. This is synthetic local evidence, not production recall.
+
+For four more independent controlled apps (nested documentation tree, asynchronous
+inbox, event filter drawer and data explorer), run
+`node fixtures/reliability-lab-v2/server.mjs` and open
+`http://127.0.0.1:4191/knowledge` (or `/knowledge-fixed`). The
+[second reliability lab](../fixtures/reliability-lab-v2/README.md) includes
+browser-ground-truth tests and a bounded real-scanner matrix. Some deliberately
+seeded faults are unreachable within quick scanner budgets; the lab distinguishes
+those untested journeys from observed false negatives.
+Run its independently asserted broken/fixed Chromium behavior with
+`npm run test:reliability-lab` after building and installing Chromium.
 
 ## Terminal workflows
 
 ```sh
 # Explore keyboard focus, without activating page controls (default).
-npm run tvdoctor -- scan http://127.0.0.1:3000 --input keyboard --mode quick
+npm run uiproof -- scan http://127.0.0.1:3000 --input keyboard --mode quick
 
 # Explicitly opt into a very limited Enter/Escape semantic allowlist.
-npm run tvdoctor -- scan http://127.0.0.1:3000 --input keyboard --keyboard-interactions --mode quick
+npm run uiproof -- scan http://127.0.0.1:3000 --input keyboard --keyboard-interactions --mode quick
 
 # Scan static same-origin HTML link destinations, each with its own focus graph.
-npm run tvdoctor -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --mode quick
+npm run uiproof -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --mode quick
 
 # Opt in to additional experimental, checkpoint-verified SPA state exploration.
-npm run tvdoctor -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --spa --mode quick
+npm run uiproof -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --spa --mode quick
 
 # Check desktop/tablet/mobile rendering at bounded same-origin routes.
-npm run tvdoctor -- responsive http://127.0.0.1:3000 --mode quick
+npm run uiproof -- responsive http://127.0.0.1:3000 --mode quick
 
 # Review two independently saved responsive runs with paired screenshots.
 # The output folder must not exist. Changed warnings do not prove a fix.
-npm run tvdoctor -- responsive http://127.0.0.1:3000 --capture-comparison-evidence --output ./before-layout
-npm run tvdoctor -- responsive http://127.0.0.1:3000/fixed --capture-comparison-evidence --output ./after-layout
-npm run tvdoctor -- responsive compare ./before-layout ./after-layout --output ./layout-comparison
+npm run uiproof -- responsive http://127.0.0.1:3000 --capture-comparison-evidence --output ./before-layout
+npm run uiproof -- responsive http://127.0.0.1:3000/fixed --capture-comparison-evidence --output ./after-layout
+npm run uiproof -- responsive compare ./before-layout ./after-layout --output ./layout-comparison
 
 # Opt into visual recording; screenshots are available independently by default.
-npm run tvdoctor -- scan http://127.0.0.1:3000 --input keyboard --record-video --mode quick
+npm run uiproof -- scan http://127.0.0.1:3000 --input keyboard --record-video --mode quick
 ```
 
 Every command requires an explicitly authorised target. Running a browser may
@@ -188,7 +207,7 @@ Deterministic, fully completed **keyboard modal-escape** reports can be exported
 to an actual Playwright assertion:
 
 ```sh
-npm run tvdoctor -- export-test ISSUE_ID --report ./report/report.json --output ./modal-fix.spec.js
+npm run uiproof -- export-test ISSUE_ID --report ./report/report.json --output ./modal-fix.spec.js
 ```
 
 The generated test requires `TVDOCTOR_AUTHORIZED_TARGET_URL` to match the
@@ -199,4 +218,5 @@ are rejected until their correctness assertions can be proved. This includes
 `spa.history-back-stale-view`: there is no Playwright export for its
 heuristic Back observation.
 
-See [current limitations](limitations.md).
+See [current limitations](limitations.md), [controlled playground](demo-playground.md),
+and [unfinished roadmap](ui-bug-hunter-roadmap.md).

@@ -193,6 +193,27 @@ describe("Android action policy", () => {
     expect(decisions({ focusedNode: player }).map((entry) => entry.key)).toContain("PLAY_PAUSE");
   });
 
+  it("keeps media word boundaries and split-field player controls", () => {
+    const ordinary = node("Display options");
+    const fastForward = node("Fast", { text: "Forward" });
+    expect(decisions({ focusedNode: ordinary }).map(({ key }) => key)).not.toContain("PLAY_PAUSE");
+    expect(decisions({ focusedNode: fastForward }).map(({ key }) => key)).toContain("PLAY_PAUSE");
+    const truncated = node("x".repeat(507) + " playlist");
+    expect(decisions({ focusedNode: truncated }).map(({ key }) => key)).toContain("PLAY_PAUSE");
+  });
+
+  it("keeps the breadth-first policy cap when one branch has many descendants", () => {
+    const distant = node("Player", { focused: false, stableId: "last-node" });
+    const filler = node("Tile", { focused: false, stableId: "filler" });
+    const root = node("Open details", { children: [...Array.from({ length: 2_046 }, () => filler), distant] });
+    const sibling = node("Help", { focused: false, stableId: "sibling" });
+    const uiTree = { status: "available", value: [root, sibling] } as const;
+    expect(decisions({ focusedNode: root, snapshotOverrides: { uiTree } }).map(({ key }) => key)).not.toContain("PLAY_PAUSE");
+    expect(decisions({ focusedNode: root, snapshotOverrides: {
+      uiTree: { status: "available", value: [root, { ...sibling, name: "Pause" }] },
+    } }).map(({ key }) => key)).toContain("PLAY_PAUSE");
+  });
+
   it("never schedules HOME automatically", () => {
     expect(decisions().some((entry) => entry.key === "HOME")).toBe(false);
   });

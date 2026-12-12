@@ -36,4 +36,4 @@ query is test support for proving that a traversal is semantic rather than a
 memorized action sequence; the default URL retains the fixture's original
 focus and navigation graph.
 
-The intentionally seeded issues are the source of truth in [`seeded-defects.json`](./seeded-defects.json). Tests assert the contract and representative failures; they intentionally do not implement or substitute for the TVDoctor web driver.
+The intentionally seeded issues are the source of truth in [`seeded-defects.json`](./seeded-defects.json). Tests assert the contract and representative failures; they intentionally do not implement or substitute for the UIProof web driver.

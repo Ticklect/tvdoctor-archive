@@ -9,16 +9,13 @@ import { inspectReport } from "./node-triage.js";
 import { PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY, projectAuthReadyDigest,
   type ProjectAuthReadyMarker } from "./project-auth-binding.js";
 import { loadProjectManifest, type ProjectCheckResult, type ProjectRouteResult } from "./project-check.js";
+import { INDEPENDENTLY_VERIFIABLE_MODAL_RULES } from "./node-verify-workflow.js";
 
 const MAX_SUMMARY_BYTES = 64 * 1024;
 const MAX_JOURNEY_BYTES = 64 * 1024;
 const MAX_STDOUT_BYTES = 1024 * 1024;
 const MAX_VERIFIED = 24;
-const SUPPORTED_RULES = new Set([
-  "keyboard.modal-focus-escape",
-  "keyboard.modal-tab-focus-loss",
-  "keyboard.modal-open-focus-not-transferred",
-]);
+const SUPPORTED_RULES = INDEPENDENTLY_VERIFIABLE_MODAL_RULES;
 
 export interface ProjectVerifyExecution {
   readonly exitCode: number;

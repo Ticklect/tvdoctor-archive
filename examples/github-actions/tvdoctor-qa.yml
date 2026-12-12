@@ -1,0 +1,77 @@
+# Source-checkout example. Copy into .github/workflows/ of the UIProof
+# monorepo. It runs the built local `qa` CLI against the included test app.
+# For another repository, supply a trusted source checkout of the same UIProof
+# version and replace the app start/probe steps with your own build and server.
+# QA artifacts can contain app screenshots, observations and authenticated
+# content. Upload only from an isolated, authorised test application.
+name: UIProof QA (source example)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      FORCE_COLOR: "0"
+      TVDOCTOR_TARGET: http://127.0.0.1:4173/
+    steps:
+      - name: Checkout UIProof source and local test app
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Build source CLI and test app
+        run: npm run build
+
+      - name: Install matching Chromium
+        run: npx playwright install chromium --with-deps
+
+      - name: Start and probe local test application
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run dev --workspace @tvdoctor/broken-streaming-web -- --port 4173 --strictPort > "$RUNNER_TEMP/tvdoctor-qa-app.log" 2>&1 &
+          ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --output /dev/null --max-time 2 "$TVDOCTOR_TARGET"; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != "true" ]]; then
+            echo "Local test application was not ready." >&2
+            exit 4
+          fi
+
+      - name: Run native UIProof QA through bounded CI adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tvdoctor-qa-ci.mjs \
+            --target "$TVDOCTOR_TARGET" \
+            --output "$RUNNER_TEMP/tvdoctor-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+      - name: Upload original QA report bundle even on failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-qa
+          path: ${{ runner.temp }}/tvdoctor-qa-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: warn
+          retention-days: 7

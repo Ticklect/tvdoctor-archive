@@ -7,6 +7,17 @@ import type {
 
 import type { ActionSettlingOptions } from "./action-settling.js";
 import type { ExplorationGraph } from "./graph.js";
+import type { VerifiedStateEdge } from "./verified-path.js";
+
+export type DirectionalReplayHintProvider = (context: {
+  readonly sourceSnapshot: StateSnapshot;
+  readonly sourceIdentity: string;
+  readonly targetIdentity: string;
+  readonly states: ReadonlyMap<string, { readonly representativeSnapshot: StateSnapshot }>;
+}) => {
+  readonly edges: readonly VerifiedStateEdge[];
+  readonly stillValid: (snapshot: StateSnapshot) => boolean;
+} | null;
 
 export interface ExplorationBudgets {
   /** Every driver.press call, including deterministic path replay. */
@@ -238,6 +249,8 @@ export interface ExplorerOptions {
    * Android relaunches.
    */
   readonly restorationMode?: ExplorationRestorationMode;
+  /** Advisory D-pad routes through known states. Every replay checkpoint still requires observation. */
+  readonly directionalReplayHints?: DirectionalReplayHintProvider;
   /**
    * Allow verified-live continuation to reorder queued branches for throughput.
    * Defaults to false so bounded scans retain the priority traversal order used
@@ -250,6 +263,12 @@ export interface ExplorerOptions {
    * avoid force-stopping/relaunching the target during exploration.
    */
   readonly allowRootRestorationFallback?: boolean;
+  /**
+   * Opt in to exploring independent queued branches after a root-verified
+   * replay checkpoint diverges. The divergent branch stays incomplete and
+   * its missing actions remain in the reported frontier.
+   */
+  readonly continueAfterVerifiedReplayDivergence?: boolean;
   /**
    * Whether an exact visible self-loop should be refreshed from the root before
    * trying a sibling action. Defaults to true for hidden-state isolation. Hosts
@@ -288,6 +307,7 @@ export interface ExplorationProgress {
 
 export type ExplorationTerminationReason =
   | "queue-exhausted"
+  | "repetition-deferred"
   | "prepared-state-diverged"
   | "max-actions"
   | "max-states"
@@ -299,6 +319,7 @@ export type ExplorationTerminationReason =
   | "replay-diverged"
   | "settling-exhausted"
   | "interrupted"
+  | "target-foreground-lost"
   | "driver-error";
 
 export interface ExplorationTermination {

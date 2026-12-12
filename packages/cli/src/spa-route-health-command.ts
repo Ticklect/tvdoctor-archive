@@ -5,36 +5,13 @@ import type { CliContext } from "./cli.js";
 import { captureSpaRouteHealthOriginal, verifySpaRouteHealth,
   type SpaRouteHealthConfig } from "./spa-route-health.js";
 import { runSpaRouteHealthAcceptance } from "./spa-route-health-accept.js";
+import { SPA_ROUTE_HEALTH_HELP } from "./cli-help.js";
 
 const SHA = /^[0-9a-f]{64}$/u;
 const CAVEAT = "This check covers one authorised, exact public document GET followed by a client-side History route. Capture establishes a source-pinned blank destination, not a proven bug. Standalone verification checks separately authored healthy content but NOT fresh regression QA. Only `accept` combines independent corrected-state proof, fresh bounded QA and a final browser recheck. Intentional empty views, other routes, credentials, and untested behaviour remain outside scope. Clicking a safe-looking link can still have side effects.";
 
-export const SPA_ROUTE_HEALTH_HELP = `Usage:
-  tvdoctor spa-route-health capture --config SPA.json --authorized --output NEW_DIR [--json]
-  tvdoctor spa-route-health verify --config SPA.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIR [--json]
-  tvdoctor spa-route-health accept --config SPA.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIR [--json]
+export { SPA_ROUTE_HEALTH_HELP };
 
-SPA.json is a private, independently authored configuration:
-  {"schemaVersion":"tvdoctor.spa-route-health-config/v1",
-   "baseUrl":"http://127.0.0.1:3000/","sourcePath":"/workspace",
-   "destinationPath":"/library","linkName":"Open library",
-   "heading":"Library","expectedMainTextSha256":"64_lowercase_hex_digits"}
-
-Source must be an explicitly authorised unauthenticated HTML document GET.
-Capture requires an actual stable, visible, substantive source MAIN and exactly
-one same-document History link transition to a persistently blank destination.
-The source's correct healthy content must be authored independently of capture.
-Keep the saved original.json and returned SHA-256 unchanged. The server may be
-localhost or a private development instance; it need not be on the public internet.
-Standalone verify does NOT prove regression safety. Accept separately runs public
-read-only QA against the same source, validates its saved artifacts and repeats
-positive SPA verification AFTER QA. Only then can ROUTE_CONTENT_RESTORED be claimed.
-HTTP 200 alone, no longer seeing a REVIEW lead, or a newly visible heading
-cannot certify FIXED or a complete regression PASS.
-Do not use on production stateful flows: apparently safe GET/link clicks may mutate.
-Exit: capture 1 negative original found; verify 0 positive route restored;
-      accept 0 independently restored+regression complete; 1 failure observed;
-      2 invalid options, 3 inconclusive, 4 execution error.`;
 
 interface Parsed { readonly action: "capture" | "verify" | "accept";
   readonly config: string; readonly output: string; readonly original: string | null;

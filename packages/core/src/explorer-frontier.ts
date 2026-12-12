@@ -13,8 +13,83 @@ export interface QueueEntry {
   readonly remainingActions?: readonly RemoteKey[];
 }
 
+function compareEntries(
+  left: QueueEntry,
+  right: QueueEntry,
+  actionRank: ReadonlyMap<RemoteKey, number>,
+): number {
+  const priority = left.state.frontierPriority - right.state.frontierPriority;
+  if (priority !== 0) return priority;
+  const depth = left.sequence.length - right.sequence.length;
+  if (depth !== 0) return depth;
+  const sequence = compareSequences(left.sequence, right.sequence, actionRank);
+  return sequence !== 0 ? sequence : left.insertionOrder - right.insertionOrder;
+}
+
+// Once initialized, the membership index assumes queue mutations flow through
+// enqueueFrontier/takeFrontier/takePreferredFrontier below. The runtime keeps
+// the mutable array private and does not mutate it directly.
+const frontierIdentityCounts = new WeakMap<QueueEntry[], Map<string, number>>();
+
+function ensureIdentityCounts(frontier: QueueEntry[]): Map<string, number> {
+  let counts = frontierIdentityCounts.get(frontier);
+  if (counts === undefined) {
+    counts = new Map();
+    for (const entry of frontier) {
+      counts.set(entry.state.identity, (counts.get(entry.state.identity) ?? 0) + 1);
+    }
+    frontierIdentityCounts.set(frontier, counts);
+  }
+  return counts;
+}
+
+function addIdentityCount(counts: Map<string, number>, entry: QueueEntry): void {
+  counts.set(entry.state.identity, (counts.get(entry.state.identity) ?? 0) + 1);
+}
+
+function removeIdentityCount(counts: Map<string, number>, entry: QueueEntry | undefined): void {
+  if (entry === undefined) return;
+  const count = counts.get(entry.state.identity) ?? 0;
+  if (count <= 1) counts.delete(entry.state.identity);
+  else counts.set(entry.state.identity, count - 1);
+}
+
+export function frontierHasIdentity(frontier: QueueEntry[], identity: string): boolean {
+  return (ensureIdentityCounts(frontier).get(identity) ?? 0) > 0;
+}
+
+/** In the explorer's priority mode, keep pending entries ordered on insertion.
+ * This replaces quadratic repeated JavaScript path scans with one binary search
+ * per inserted entry and one array shift per selected entry. */
+export function enqueueFrontier(
+  frontier: QueueEntry[],
+  entry: QueueEntry,
+  priorityOrder?: ReadonlyMap<RemoteKey, number>,
+): void {
+  const identityCounts = frontierIdentityCounts.get(frontier);
+  if (priorityOrder === undefined) {
+    frontier.push(entry);
+    if (identityCounts !== undefined) addIdentityCount(identityCounts, entry);
+    return;
+  }
+  let lower = 0;
+  let upper = frontier.length;
+  while (lower < upper) {
+    const middle = lower + Math.floor((upper - lower) / 2);
+    const candidate = frontier[middle];
+    if (candidate !== undefined && compareEntries(entry, candidate, priorityOrder) >= 0) {
+      lower = middle + 1;
+    } else {
+      upper = middle;
+    }
+  }
+  frontier.splice(lower, 0, entry);
+  if (identityCounts !== undefined) addIdentityCount(identityCounts, entry);
+}
+
 export function scheduleDestinationFrontier(input: {
   readonly frontier: QueueEntry[];
+  readonly priorityOrder?: ReadonlyMap<RemoteKey, number> | undefined;
   readonly state: InternalFocusState;
   readonly sequence: readonly RemoteKey[];
   readonly checkpoints: readonly string[];
@@ -33,17 +108,18 @@ export function scheduleDestinationFrontier(input: {
   }
   input.state.scheduled = true;
   if (input.repetitionGroup !== undefined) input.repetitionGroup.expandedRepresentatives += 1;
-  input.frontier.push({
+  enqueueFrontier(input.frontier, {
     state: input.state,
     sequence: input.sequence,
     checkpoints: input.checkpoints,
     insertionOrder: input.insertionOrder,
-  });
+  }, input.priorityOrder);
   return { insertionOrder: input.insertionOrder + 1, queueSize: input.frontier.length };
 }
 
 export function scheduleFrontierContinuation(input: {
   readonly frontier: QueueEntry[];
+  readonly priorityOrder?: ReadonlyMap<RemoteKey, number> | undefined;
   readonly entry: QueueEntry;
   readonly stateActionOrder: readonly RemoteKey[];
   readonly stateActionIndex: number;
@@ -64,7 +140,7 @@ export function scheduleFrontierContinuation(input: {
     && input.replayable
     && input.expandable
     && input.observedIdentity !== input.entry.state.identity
-    && input.frontier.some((candidate) => candidate.state.identity === input.observedIdentity);
+    && frontierHasIdentity(input.frontier, input.observedIdentity);
   if (!yieldToLiveDestination) {
     return {
       remainingActions,
@@ -73,13 +149,13 @@ export function scheduleFrontierContinuation(input: {
       queueSize: input.frontier.length,
     };
   }
-  input.frontier.push({
+  enqueueFrontier(input.frontier, {
     state: input.entry.state,
     sequence: input.entry.sequence,
     checkpoints: input.entry.checkpoints,
     insertionOrder: input.insertionOrder,
     remainingActions,
-  });
+  }, input.priorityOrder);
   return {
     remainingActions,
     yieldToLiveDestination: true,
@@ -111,7 +187,9 @@ export function annotateFrontierTermination(
     || termination.reason === "max-states"
     || termination.reason === "max-depth"
     || termination.reason === "max-duration";
-  const unfinishedRestoration = termination.reason === "restoration-unavailable";
+  const unfinishedRestoration = termination.reason === "restoration-unavailable"
+    || termination.reason === "target-foreground-lost"
+    || termination.reason === "replay-diverged";
   const interrupted = termination.reason === "interrupted";
   const activeEntryCount = activeRemainingActions > 0 ? 1 : 0;
   if ((!safetyLimited && !unfinishedRestoration && !interrupted)
@@ -136,9 +214,10 @@ export function takePreferredFrontierWithCount(
   frontierStrategy: ExplorationFrontierStrategy,
   actionRank: ReadonlyMap<RemoteKey, number>,
   preferredIdentity: string | null,
+  preorderedPriority = false,
 ): { readonly entry: QueueEntry | undefined; readonly pendingStates: number } {
   return {
-    entry: takePreferredFrontier(frontier, frontierStrategy, actionRank, preferredIdentity),
+    entry: takePreferredFrontier(frontier, frontierStrategy, actionRank, preferredIdentity, preorderedPriority),
     pendingStates: frontier.length,
   };
 }
@@ -165,26 +244,34 @@ export function takeFrontier(
   frontierStrategy: ExplorationFrontierStrategy,
   actionRank: ReadonlyMap<RemoteKey, number>,
 ): QueueEntry | undefined {
-  if (frontierStrategy === "breadth-first") return frontier.shift();
+  const identityCounts = frontierIdentityCounts.get(frontier);
+  if (frontierStrategy === "breadth-first") {
+    const entry = frontier.shift();
+    if (identityCounts !== undefined) removeIdentityCount(identityCounts, entry);
+    return entry;
+  }
   let bestIndex = 0;
   for (let index = 1; index < frontier.length; index += 1) {
     const candidate = frontier[index];
     const best = frontier[bestIndex];
     if (candidate === undefined || best === undefined) continue;
     const priorityDifference = candidate.state.frontierPriority - best.state.frontierPriority;
+    if (priorityDifference < 0) { bestIndex = index; continue; }
+    if (priorityDifference > 0) continue;
     const depthDifference = candidate.sequence.length - best.sequence.length;
+    if (depthDifference < 0) { bestIndex = index; continue; }
+    if (depthDifference > 0) continue;
+    // Navigation paths can be hundreds of presses long. Their lexicographic
+    // comparison matters only after the cheap priority and depth decisions.
     const sequenceDifference = compareSequences(candidate.sequence, best.sequence, actionRank);
-    if (priorityDifference < 0
-      || (priorityDifference === 0 && depthDifference < 0)
-      || (priorityDifference === 0 && depthDifference === 0 && sequenceDifference < 0)
-      || (priorityDifference === 0
-        && depthDifference === 0
-        && sequenceDifference === 0
-        && candidate.insertionOrder < best.insertionOrder)) {
+    if (sequenceDifference < 0
+      || (sequenceDifference === 0 && candidate.insertionOrder < best.insertionOrder)) {
       bestIndex = index;
     }
   }
-  return frontier.splice(bestIndex, 1)[0];
+  const entry = frontier.splice(bestIndex, 1)[0];
+  if (identityCounts !== undefined) removeIdentityCount(identityCounts, entry);
+  return entry;
 }
 
 export function takePreferredFrontier(
@@ -192,10 +279,22 @@ export function takePreferredFrontier(
   frontierStrategy: ExplorationFrontierStrategy,
   actionRank: ReadonlyMap<RemoteKey, number>,
   preferredIdentity: string | null,
+  preorderedPriority = false,
 ): QueueEntry | undefined {
-  if (preferredIdentity !== null) {
+  const identityCounts = frontierIdentityCounts.get(frontier);
+  if (preferredIdentity !== null
+    && (identityCounts === undefined || (identityCounts.get(preferredIdentity) ?? 0) > 0)) {
     const preferredIndex = frontier.findIndex((entry) => entry.state.identity === preferredIdentity);
-    if (preferredIndex >= 0) return frontier.splice(preferredIndex, 1)[0];
+    if (preferredIndex >= 0) {
+      const entry = frontier.splice(preferredIndex, 1)[0];
+      if (identityCounts !== undefined) removeIdentityCount(identityCounts, entry);
+      return entry;
+    }
+  }
+  if (preorderedPriority && frontierStrategy === "priority") {
+    const entry = frontier.shift();
+    if (identityCounts !== undefined) removeIdentityCount(identityCounts, entry);
+    return entry;
   }
   return takeFrontier(frontier, frontierStrategy, actionRank);
 }

@@ -9,7 +9,7 @@ import {
   OperationDeadlineExceeded,
   runWithOperationDeadline,
 } from "@tvdoctor/core";
-import { CAPABILITIES, REMOTE_KEYS } from "@tvdoctor/protocol";
+import { CAPABILITIES, DIRECTION_KEYS, isRemoteKey } from "@tvdoctor/protocol";
 import {
   focusedWebEntry,
   webSemanticStateIdentity,
@@ -25,7 +25,7 @@ import {
   type WebStageName,
 } from "./types.js";
 
-export const DIRECTION_KEYS: readonly RemoteKey[] = ["UP", "DOWN", "LEFT", "RIGHT"];
+export { DIRECTION_KEYS };
 
 const HARD_BUDGET_LIMITS: WebPackBudgets = {
   maxActions: 2_000,
@@ -39,7 +39,6 @@ const HARD_BUDGET_LIMITS: WebPackBudgets = {
 };
 
 const BUDGET_KEYS = Object.keys(DEFAULT_WEB_PACK_BUDGETS) as (keyof WebPackBudgets)[];
-const REMOTE_KEY_SET: ReadonlySet<string> = new Set(REMOTE_KEYS);
 const STAGE_SET: ReadonlySet<string> = new Set(WEB_STAGE_NAMES);
 
 export class WebPackStop extends Error {
@@ -134,7 +133,7 @@ function resolveSequence(input: readonly RemoteKey[] | undefined): readonly Remo
     throw new RangeError("playerSettingsSequence must contain 1-256 remote keys.");
   }
   for (const key of input) {
-    if (typeof key !== "string" || !REMOTE_KEY_SET.has(key)) {
+    if (!isRemoteKey(key)) {
       throw new TypeError(`playerSettingsSequence contained invalid key '${String(key)}'.`);
     }
   }
@@ -153,6 +152,9 @@ function resolveThreshold(value: number | undefined): number | null {
 }
 
 export function resolveWebPackConfiguration(options: WebPackOptions): ResolvedWebPackConfiguration {
+  if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) {
+    throw new TypeError("signal must be an AbortSignal.");
+  }
   return {
     budgets: resolveBudgets(options.budgets),
     stages: resolveStages(options.stages),
@@ -253,6 +255,10 @@ export class WebPackSession {
   }
 
   public ensureDuration(): void {
+    if (this.#options.signal?.aborted === true) {
+      this.#terminal = true;
+      throw new WebPackStop("cancelled", "The web pack was cancelled.");
+    }
     if (this.#elapsed() >= this.#budgets.maxDurationMs) {
       throw new WebPackStop("max-duration", "The web-pack monotonic duration budget was exhausted.");
     }
@@ -280,12 +286,17 @@ export class WebPackSession {
 
     try {
       const value = await runWithOperationDeadline(
-        { timeoutMs: Math.max(1, Math.ceil(remainingMs)) },
+        { timeoutMs: Math.max(1, Math.ceil(remainingMs)),
+          ...(this.#options.signal === undefined ? {} : { signal: this.#options.signal }) },
         async (signal) => await operation(signal),
       );
       this.ensureDuration();
       return value;
     } catch (error) {
+      if (this.#options.signal?.aborted === true) {
+        this.#terminal = true;
+        throw new WebPackStop("cancelled", "The web pack was cancelled.");
+      }
       if (!(error instanceof OperationDeadlineExceeded)) throw error;
       this.#terminal = true;
       throw new WebPackStop(

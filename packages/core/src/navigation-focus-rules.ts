@@ -1,6 +1,5 @@
 import type { FocusTarget, UiNodeSnapshot } from "@tvdoctor/protocol";
 import type { ExplorationActionAttempt, FocusState } from "./graph.js";
-import type { StateSnapshot } from "@tvdoctor/protocol";
 import { NAVIGATION_DIAGNOSTIC_RULES } from "./navigation-diagnostic-contracts.js";
 import {
   DIRECTIONAL_KEYS,
@@ -43,6 +42,12 @@ interface UnreachableWitness {
   readonly direction: DirectionalCandidate;
   readonly candidateNode: UiNodeSnapshot;
   readonly observed: FocusTarget;
+}
+
+function compareUnreachableWitness(left: UnreachableWitness, right: UnreachableWitness): number {
+  return left.attempt.actionSequence.length - right.attempt.actionSequence.length
+    || left.direction.score - right.direction.score
+    || compareText(attemptSemanticIdentity(left.attempt), attemptSemanticIdentity(right.attempt));
 }
 
 export function addLostFocusFindings(
@@ -218,9 +223,14 @@ export function addUnreachableFindings(
     }
     if (!observationsComplete) continue;
 
-    const candidates = new Map<string, { readonly indexed: IndexedNode; readonly snapshot: StateSnapshot }>();
+    const candidates = new Set<string>();
     for (const state of states) {
       const scopedNodes = activeNodes(state.representativeSnapshot);
+      const identityCounts = new Map<string, number>();
+      for (const indexed of scopedNodes) {
+        const identity = nodeIdentity(indexed.node);
+        if (identity !== null) identityCounts.set(identity, (identityCounts.get(identity) ?? 0) + 1);
+      }
       for (const indexed of scopedNodes) {
         const node = indexed.node;
         if (node.visible !== true
@@ -231,60 +241,48 @@ export function addUnreachableFindings(
           || !finiteBounds(node.bounds)) continue;
         const identity = nodeIdentity(node);
         if (identity === null || candidates.has(identity)) continue;
-        const sameIdentityCount = scopedNodes.filter((candidate) => (
-          nodeIdentity(candidate.node) === identity
-        )).length;
-        if (sameIdentityCount !== 1) continue;
-        candidates.set(identity, { indexed, snapshot: state.representativeSnapshot });
+        if (identityCounts.get(identity) !== 1) continue;
+        candidates.add(identity);
       }
     }
 
-    for (const [identity, candidate] of candidates) {
-      if (reached.has(identity)) continue;
-      const candidateBounds = candidate.indexed.node.bounds;
-      if (!finiteBounds(candidateBounds)) continue;
-      const witnesses: UnreachableWitness[] = [];
-      for (const attempt of coverage.attempts) {
-        if (!DIRECTIONAL_KEYS.has(attempt.key)
-          || attempt.actionSequence.at(-1) !== attempt.key
-          || attempt.actionResult.key !== attempt.key
-          || attempt.actionResult.outcome !== "applied"
-          || attempt.toScreenStateId !== screen.id) continue;
-        const sourceTarget = focusedTarget(attempt.beforeSnapshot);
-        const observedTarget = focusedTarget(attempt.afterSnapshot);
-        const sourceIdentity = sourceTarget === null ? null : targetIdentity(sourceTarget);
-        const observedIdentity = observedTarget === null ? null : targetIdentity(observedTarget);
-        if (sourceTarget === null
-          || observedTarget === null
-          || sourceIdentity === null
-          || observedIdentity === null
-          || observedIdentity === identity
-          || !finiteBounds(sourceTarget.bounds)) continue;
-
-        const scopedNodes = activeNodes(attempt.beforeSnapshot);
-        const sourceIndexed = focusNode(attempt.beforeSnapshot, scopedNodes);
-        if (sourceIndexed === null
-          || nodeIdentity(sourceIndexed.node) !== sourceIdentity
-          || sourceIndexed.node.visible !== true
-          || sourceIndexed.node.enabled !== true
-          || !isTvFocusable(sourceIndexed.node)
-          || !finiteBounds(sourceIndexed.node.bounds)) continue;
-        const observedNodes = activeNodes(attempt.afterSnapshot);
-        const observedIndexed = focusNode(attempt.afterSnapshot, observedNodes);
-        if (observedIndexed === null
-          || nodeIdentity(observedIndexed.node) !== observedIdentity
-          || observedIndexed.node.visible !== true
-          || observedIndexed.node.enabled !== true
-          || !isTvFocusable(observedIndexed.node)) continue;
-        const matchingCandidates = scopedNodes.filter((indexed) => (
-          nodeIdentity(indexed.node) === identity
-          && indexed.node.visible === true
-          && indexed.node.enabled === true
-          && indexed.node.focusable === false
-          && finiteBounds(indexed.node.bounds)
-        ));
-        const witnessedCandidate = matchingCandidates[0];
-        if (matchingCandidates.length !== 1 || witnessedCandidate === undefined) continue;
+    for (const identity of reached) candidates.delete(identity);
+    if (candidates.size === 0) continue;
+    const bestWitnesses = new Map<string, UnreachableWitness>();
+    // Stream attempts in their original order. Only one attempt-local lookup
+    // exists at a time, and only the best witness survives for each candidate.
+    for (const attempt of coverage.attempts) {
+      if (!DIRECTIONAL_KEYS.has(attempt.key)
+        || attempt.actionSequence.at(-1) !== attempt.key
+        || attempt.actionResult.key !== attempt.key
+        || attempt.actionResult.outcome !== "applied"
+        || attempt.toScreenStateId !== screen.id) continue;
+      const sourceTarget = focusedTarget(attempt.beforeSnapshot);
+      const observedTarget = focusedTarget(attempt.afterSnapshot);
+      const sourceIdentity = sourceTarget === null ? null : targetIdentity(sourceTarget);
+      const observedIdentity = observedTarget === null ? null : targetIdentity(observedTarget);
+      if (sourceTarget === null || observedTarget === null || sourceIdentity === null
+        || observedIdentity === null || !finiteBounds(sourceTarget.bounds)) continue;
+      if (candidates.size === 1 && candidates.has(observedIdentity)) continue;
+      const scopedNodes = activeNodes(attempt.beforeSnapshot);
+      const sourceIndexed = focusNode(attempt.beforeSnapshot, scopedNodes);
+      if (sourceIndexed === null || nodeIdentity(sourceIndexed.node) !== sourceIdentity
+        || sourceIndexed.node.visible !== true || sourceIndexed.node.enabled !== true
+        || !isTvFocusable(sourceIndexed.node) || !finiteBounds(sourceIndexed.node.bounds)) continue;
+      const observedIndexed = focusNode(attempt.afterSnapshot, activeNodes(attempt.afterSnapshot));
+      if (observedIndexed === null || nodeIdentity(observedIndexed.node) !== observedIdentity
+        || observedIndexed.node.visible !== true || observedIndexed.node.enabled !== true
+        || !isTvFocusable(observedIndexed.node)) continue;
+      const candidateByIdentity = new Map<string, IndexedNode | null>();
+      for (const indexed of scopedNodes) {
+        if (indexed.node.visible !== true || indexed.node.enabled !== true
+          || indexed.node.focusable !== false || !finiteBounds(indexed.node.bounds)) continue;
+        const identity = nodeIdentity(indexed.node);
+        if (identity === null || !candidates.has(identity) || identity === observedIdentity) continue;
+        candidateByIdentity.set(identity, candidateByIdentity.has(identity) ? null : indexed);
+      }
+      for (const [identity, witnessedCandidate] of candidateByIdentity) {
+        if (witnessedCandidate === null) continue;
         if (parentNode(sourceIndexed) !== parentNode(witnessedCandidate)
           || !finiteBounds(witnessedCandidate.node.bounds)
           || !alignedAdjacent(sourceTarget.bounds, witnessedCandidate.node.bounds)) continue;
@@ -294,22 +292,21 @@ export function addUnreachableFindings(
           witnessedCandidate,
         );
         if (direction === null) continue;
-        witnesses.push({
+        const witness: UnreachableWitness = {
           attempt,
           direction,
           candidateNode: witnessedCandidate.node,
           observed: observedTarget,
-        });
+        };
+        const previous = bestWitnesses.get(identity);
+        if (previous === undefined || compareUnreachableWitness(witness, previous) < 0) {
+          bestWitnesses.set(identity, witness);
+        }
       }
-      witnesses.sort((left, right) => (
-        left.attempt.actionSequence.length - right.attempt.actionSequence.length
-        || left.direction.score - right.direction.score
-        || compareText(
-          attemptSemanticIdentity(left.attempt),
-          attemptSemanticIdentity(right.attempt),
-        )
-      ));
-      const witness = witnesses[0];
+    }
+
+    for (const identity of candidates) {
+      const witness = bestWitnesses.get(identity);
       if (witness === undefined) continue;
 
       const node = witness.candidateNode;

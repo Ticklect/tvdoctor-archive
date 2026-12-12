@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
+import * as protocol from "@tvdoctor/protocol";
 import {
   REPORT_SCHEMA_VERSION_V1,
   type TVDoctorReportV1,
@@ -14,6 +15,7 @@ import type { CliOperations, ReplayCommandRequest, TestCommandRequest, TestComma
 import { serveMcpStdio, TvDoctorMcpServer, type JsonRpcResponse } from "../src/mcp-server.js";
 import { createNodeCliOperations } from "../src/node-replay.js";
 import { parseJourney } from "../src/journey.js";
+import { sanitiseSnapshotUrl } from "@tvdoctor/driver-web";
 
 const ISSUE_ID = "TVDOCTOR-NAV-TEST-A";
 const ARTIFACT_ID = "screenshot-1";
@@ -98,13 +100,13 @@ async function deterministicScan(request: TestCommandRequest): Promise<TestComma
   const source = report();
   const sequence = [{ key: "SHIFT_TAB" as const, repeat: 1 }, { key: "TAB" as const, repeat: 1 }];
   const transition = source.issues[0]?.transition;
-  if (transition === undefined) throw new Error("Test issue missing");
-  const good = {
+  if (transition === undefined || transition === null) throw new Error("Test issue transition missing");
+  const good: TVDoctorReportV1 = {
     ...source,
     issues: source.issues.map((issue) => ({ ...issue,
       evidence: [...issue.evidence, { kind: "deterministic-failure" as const,
         summary: "The same visible modal retained its identity while focus moved outside after Tab.",
-        source: "scanner", artifact: null }],
+        source: "scanner", artifact: `evidence/${ISSUE_ID}/transition.json` }],
       reproduction: {
       status: "available" as const, resetStrategy: "reload" as const,
       originalSequence: sequence, minimizedSequence: null,
@@ -114,8 +116,48 @@ async function deterministicScan(request: TestCommandRequest): Promise<TestComma
       issueId: ISSUE_ID, reset: { strategy: "reload" as const }, steps: sequence,
       assertion: { type: "transition" as const, ...transition } }],
   };
-  await writeFile(join(request.outputPath, "report.json"), JSON.stringify(good));
+  await writeFile(join(request.outputPath, "report.json"), JSON.stringify(await sealModalFixture(request, good)));
   return resultFor(join(request.outputPath, "report.json"));
+}
+
+async function sealModalFixture(request: TestCommandRequest, saved: TVDoctorReportV1): Promise<TVDoctorReportV1> {
+  const transition = saved.issues[0]?.transition;
+  if (transition === undefined || transition === null || transition.fromElement === null
+    || transition.expectedElement === null) throw new Error("Missing modal transition");
+  const { fromElement: source, expectedElement: modal, observedElement: outside } = transition;
+  const node = (id: string, focused: boolean, children: readonly protocol.UiNodeSnapshot[] = [],
+    dialog = false): protocol.UiNodeSnapshot => ({
+    stableId: id, role: dialog ? "dialog" : "button", name: id, text: null,
+    bounds: { x: 0, y: 0, width: 10, height: 10 }, visible: true, enabled: true,
+    focusable: !dialog, focused, modal: dialog, selectionState: null, valueNow: null, children,
+  });
+  const snapshot = (focus: string | null) => ({
+    capturedAt: "2026-10-11T21:00:00.000Z",
+    location: protocol.availableObservation(sanitiseSnapshotUrl(request.target)),
+    focusedElement: protocol.availableObservation(focus === null ? null : { stableId: focus, role: "button", name: focus }),
+    uiTree: protocol.availableObservation([
+      node(modal, false, [node(source, focus === source)], true),
+      ...(outside === null ? [] : [node(outside, focus === outside)]),
+    ]),
+    uiTreeMetadata: protocol.availableObservation({ truncated: false }),
+  });
+  const directory = join(request.outputPath, "evidence", ISSUE_ID);
+  await mkdir(directory, { recursive: true });
+  const artifacts: TVDoctorReportV1["artifacts"][number][] = [];
+  for (const [slot, kind, value] of [
+    ["ui-excerpt", "ui-tree", { before: snapshot(source), after: snapshot(outside) }],
+    ["transition", "transition", { recordedExpectedElement: modal, freshlyObserved: {
+      beforeFocusedElement: source, afterFocusedElement: outside,
+      action: { key: transition.action, outcome: "applied" },
+    } }],
+  ] as const) {
+    const data = Buffer.from(JSON.stringify(value));
+    await writeFile(join(directory, `${slot}.json`), data);
+    artifacts.push({ id: `${ISSUE_ID}:${slot}`, kind, status: "available",
+      path: `evidence/${ISSUE_ID}/${slot}.json`, mediaType: "application/json",
+      byteLength: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+  }
+  return { ...saved, artifacts: [...saved.artifacts.filter((item) => !artifacts.some((a) => a.id === item.id)), ...artifacts] };
 }
 
 /** Source-shaped fixture only: the live scanner has not yet emitted this rule. */
@@ -129,14 +171,14 @@ async function modalTabFocusLossScan(request: TestCommandRequest, evidence = tru
   if (original === undefined || replay === undefined) throw new Error("Mock replay evidence missing.");
   const transition = { fromElement: "inside", action: "TAB" as const,
     expectedElement: "dialog", observedElement: null };
-  await writeFile(reportPath, JSON.stringify({ ...saved,
+  await writeFile(reportPath, JSON.stringify(await sealModalFixture(request, { ...saved,
     issues: [{ ...original, rule: "keyboard.modal-tab-focus-loss", transition,
       expected: "Focus remains in the dialog", observed: "No focused element after Tab",
       evidence: evidence ? [{ kind: "deterministic-failure", source: "scanner",
-        summary: "Complete UI tree and focusedElement both show null focus", artifact: null }] : [],
+        summary: "Complete UI tree and focusedElement both show null focus", artifact: `evidence/${ISSUE_ID}/transition.json` }] : [],
     }],
     replays: [{ ...replay, assertion: { type: "transition", ...transition } }],
-  }));
+  })));
   return result;
 }
 
@@ -248,7 +290,10 @@ async function makeComparisonServer(options: {
   readonly inventoryMediaType?: string;
   readonly runStatus?: "completed" | "partial";
   readonly reportForRun?: (report: TVDoctorReportV1, index: number) => TVDoctorReportV1;
-  readonly onCreateBaseline?: (firstOutputPath: string) => Promise<void>;
+  readonly onCreateBaseline?: (
+    firstOutputPath: string,
+    request: Parameters<NonNullable<CliOperations["createBaseline"]>>[0],
+  ) => Promise<void>;
   readonly failCompare?: boolean;
 } = {}): Promise<{ readonly server: TvDoctorMcpServer; readonly outputPaths: string[] }> {
   const nodeOperations = createNodeCliOperations();
@@ -310,7 +355,7 @@ async function makeComparisonServer(options: {
       async createBaseline(request) {
         const firstOutputPath = outputPaths[0];
         if (firstOutputPath === undefined) throw new Error("Baseline source path missing.");
-        await options.onCreateBaseline?.(firstOutputPath);
+        await options.onCreateBaseline?.(firstOutputPath, request);
         const create = nodeOperations.createBaseline;
         if (create === undefined) throw new Error("Baseline engine unavailable.");
         return await create(request);
@@ -364,7 +409,7 @@ async function settle(server: TvDoctorMcpServer, id: string, timeout = 5_000): P
   return final;
 }
 
-describe("TVDoctor MCP JSON-RPC 2.0", () => {
+describe("UIProof MCP JSON-RPC 2.0", () => {
   it.each([["explorer/nested-history", true], ["explorer-fixed/nested-history", false]])(
     "preserves genuine two-Back REVIEW evidence through MCP and rejects false repaired issues %s",
     async (scenario, broken) => {
@@ -575,7 +620,7 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
       id: 2, result: {
         protocolVersion: "2025-03-26",
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "tvdoctor" },
+        serverInfo: { name: "tvdoctor", title: "UIProof" },
         instructions: expect.stringContaining("tvdoctor_verify_fix"),
       },
     });
@@ -716,6 +761,30 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
       expect(calls[2]).toMatchObject({ mode: "quick" });
       expect(calls[2]).not.toHaveProperty("keyboardInteractions");
     } finally { server.close(); }
+  });
+
+  it("passes verified restoration to the scan without changing other agent requests", async () => {
+    const { server, calls } = await makeServer();
+    try {
+      for (const bad of [true, null, "unchecked"]) {
+        const rejected = await call(server, "tvdoctor_scan", {
+          url: target, authorized: true, navigation_restoration: bad,
+        });
+        expect(rejected.data).toMatchObject({ code: "invalid-arguments" });
+      }
+      const fast = await start(server, { navigation_restoration: "verified-local" });
+      expect(await settle(server, fast)).toMatchObject({
+        status: "completed", navigation_restoration: "verified-local",
+      });
+      const defaultScan = await start(server);
+      expect(await settle(server, defaultScan)).toMatchObject({ status: "completed" });
+      expect(calls[0]).toMatchObject({ navigationRestoration: "verified-local" });
+      expect(calls[1]).not.toHaveProperty("navigationRestoration");
+      const comparison = await call(server, "tvdoctor_compare", { baseline_scan_id: defaultScan, current_scan_id: fast });
+      expect(comparison.data).toMatchObject({ reason: "test-conditions-differ" });
+    } finally {
+      server.close();
+    }
   });
 
   it("uses only trusted target-bound journey IDs and sealed session copies for scan, replay and verification", async () => {
@@ -891,6 +960,39 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
     } finally { server.close(); }
   });
 
+  it("reuses parsed reports across agent reads while rejecting same-length edits", async () => {
+    const parse = vi.spyOn(protocol, "parseTVDoctorReportJson");
+    const { server } = await makeServer(deterministicScan);
+    try {
+      const id = await start(server);
+      await settle(server, id);
+      const path = join(server.outputRoot, id, "report.json");
+      const original = await readFile(path, "utf8");
+      const count = parse.mock.calls.length;
+      expect(count).toBeGreaterThan(0);
+
+      const first = await call(server, "tvdoctor_findings", { scan_id: id });
+      const next = await call(server, "tvdoctor_findings", { scan_id: id, offset: 1 });
+      expect(first.data).toMatchObject({ total_issues: 1, findings: [{ id: ISSUE_ID }] });
+      expect(next.data).toMatchObject({ total_issues: 1, findings: [] });
+      expect(parse).toHaveBeenCalledTimes(count);
+
+      const edited = original.replaceAll(ISSUE_ID, "TVDOCTOR-NAV-TEST-B");
+      expect(edited).not.toBe(original);
+      expect(Buffer.byteLength(edited)).toBe(Buffer.byteLength(original));
+      await writeFile(path, edited);
+      const stale = await call(server, "tvdoctor_findings", { scan_id: id });
+      expect(stale.data).toMatchObject({ code: "report-unavailable" });
+
+      await writeFile(path, original);
+      const restored = await call(server, "tvdoctor_findings", { scan_id: id });
+      expect(restored.data).toEqual(first.data);
+    } finally {
+      server.close();
+      parse.mockRestore();
+    }
+  });
+
   it("refuses triage from a partial single-page scan", async () => {
     const { server } = await makeServer(async (request) => {
       await mkdir(request.outputPath, { recursive: true });
@@ -907,7 +1009,7 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
     } finally { server.close(); }
   });
 
-  it("retrieves issue-specific privacy-safe deterministic keypress replay and refuses uncertain exports", async () => {
+  it.each(["completed", "skipped"] as const)("checks navigation pack %s before advertising deterministic replay", async (packStatus) => {
     const { server } = await makeServer(async (request) => {
       await mkdir(request.outputPath, { recursive: true });
       const source = report();
@@ -916,6 +1018,7 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
       if (transition === undefined) throw new Error("Test issue missing");
       const good = {
         ...source,
+        coverage: { ...source.coverage, packs: [{ pack: "navigation", status: packStatus }] },
         issues: source.issues.map((issue) => ({ ...issue,
           evidence: [...issue.evidence, { kind: "deterministic-failure" as const,
             summary: "Same modal retained visibility while Tab moved focus outside.",
@@ -936,6 +1039,12 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
     const id = await start(server);
     await settle(server, id);
     const { data } = await call(server, "tvdoctor_issue_details", { scan_id: id, issue_id: ISSUE_ID });
+    if (packStatus === "skipped") {
+      expect(data).toMatchObject({ classification: "review-or-incomplete" });
+      expect(data).not.toHaveProperty("independent_fix_verification_supported", true);
+      server.close();
+      return;
+    }
     expect(data).toMatchObject({
       classification: "deterministic-replay-available", playwright_assertion_supported: true,
       independent_fix_verification_supported: true,
@@ -1095,6 +1204,39 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
         reason: "unsupported-rule-assertion", fixed: null,
       });
       expect(replayCalls).toHaveLength(0);
+    } finally { server.close(); }
+  });
+
+  it.each(["ui-excerpt", "transition"] as const)("copies sealed %s evidence and refuses FIXED if the original changes during replay", async (slot) => {
+    let originalDirectory = "";
+    let tampered = false;
+    const { server, replayCalls } = await makeServer(async (request) => {
+      originalDirectory = request.outputPath;
+      return await deterministicScan(request);
+    }, async (request) => {
+      if (tampered) return { status: "fixed", details: ["Replay classification FIXED"] };
+      for (const name of ["ui-excerpt", "transition"]) {
+        const relative = join("evidence", ISSUE_ID, `${name}.json`);
+        expect(await readFile(join(request.reportPath, "..", relative)))
+          .toEqual(await readFile(join(originalDirectory, relative)));
+      }
+      expect(request.confirmStableFix).toBe(true);
+      await writeFile(join(originalDirectory, "evidence", ISSUE_ID, `${slot}.json`), "tampered");
+      tampered = true;
+      return { status: "fixed", details: ["Replay classification FIXED"] };
+    });
+    try {
+      const id = await start(server);
+      await settle(server, id);
+      const verification = await call(server, "tvdoctor_verify_fix", { scan_id: id, issue_id: ISSUE_ID, authorized: true });
+      expect(verification.data).toMatchObject({ status: "INCONCLUSIVE", fixed: null, reason: "stale-evidence" });
+      expect(replayCalls).toHaveLength(1);
+      const refused = await call(server, "tvdoctor_verify_fix", { scan_id: id, issue_id: ISSUE_ID, authorized: true });
+      expect(refused.data).toMatchObject({ status: "INCONCLUSIVE", fixed: null, reason: "stale-evidence" });
+      expect(replayCalls).toHaveLength(1);
+      const diagnostic = await call(server, "tvdoctor_replay", { scan_id: id, issue_id: ISSUE_ID, authorized: true });
+      expect(diagnostic.data).toMatchObject({ replay_status: "inconclusive", fixed: null });
+      expect(JSON.stringify(diagnostic.data)).not.toContain("Replay classification FIXED");
     } finally { server.close(); }
   });
 
@@ -1512,7 +1654,15 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
   it("snapshots the exact validated report and inventory before the baseline adapter reads them", async () => {
     const { server } = await makeComparisonServer({
       inventoryForRun: () => comparisonInventory(false),
-      onCreateBaseline: async (firstOutputPath) => {
+      onCreateBaseline: async (firstOutputPath, request) => {
+        // Each private copy must keep the report's sealed relative inventory
+        // descriptor valid. The CLI rejects renamed or mixed-run inventories.
+        expect(request.reportPath).toMatch(/[\\/]baseline-snapshot[\\/]report\.json$/u);
+        expect(request.inventoryPath).toMatch(/[\\/]baseline-snapshot[\\/]inventory\.json$/u);
+        expect(await readFile(request.reportPath, "utf8"))
+          .toBe(await readFile(join(firstOutputPath, "report.json"), "utf8"));
+        expect(await readFile(request.inventoryPath, "utf8"))
+          .toBe(await readFile(join(firstOutputPath, "inventory.json"), "utf8"));
         await writeFile(join(firstOutputPath, "report.json"), "tampered after MCP validation");
         await writeFile(join(firstOutputPath, "inventory.json"), "tampered after MCP validation");
       },
@@ -1741,6 +1891,73 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
     server.close();
   });
 
+  it("waits for sealed findings in one read and routes status to the next tool", async () => {
+    const { server, calls } = await makeServer(async ({ outputPath }) => {
+      await mkdir(outputPath, { recursive: true });
+      const path = join(outputPath, "report.json");
+      await writeFile(path, JSON.stringify(report()));
+      // The sealed evidence must override an inconsistent summary.
+      return { ...resultFor(path), issueCount: 0, highestSeverity: null };
+    });
+    const id = await start(server);
+    const [status, findings] = await Promise.all([
+      call(server, "tvdoctor_status", { scan_id: id, wait_ms: 20000 }, 21),
+      call(server, "tvdoctor_findings", { scan_id: id, wait_ms: 20000 }, 22),
+    ]);
+    expect(status.data).toMatchObject({
+      status: "completed", next_tool: "tvdoctor_findings", report_available: true, issue_count: 1, highest_severity: "high",
+    });
+    expect(findings.data).toMatchObject({ status: "completed", findings: [{ id: ISSUE_ID }], coverage: { actions: 6 } });
+    expect(JSON.stringify(findings.data)).not.toContain("SECRET");
+    expect(calls).toHaveLength(1);
+    server.close();
+  });
+
+  it("times out or cancels a read without cancelling the scan or losing partial coverage", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    const { server, calls } = await makeServer(async (request) => {
+      await gate;
+      await mkdir(request.outputPath, { recursive: true });
+      const path = join(request.outputPath, "report.json");
+      await writeFile(path, JSON.stringify(report("partial")));
+      return resultFor(path, "partial");
+    });
+    const id = await start(server);
+    try {
+      for (const wait_ms of [-1, 20001, 0.1, "1000", null]) {
+        expect((await call(server, "tvdoctor_status", { scan_id: id, wait_ms })).data["code"]).toBe("invalid-arguments");
+      }
+      expect((await call(server, "tvdoctor_findings", { scan_id: id, limit: 0, wait_ms: 20000 })).data["code"])
+        .toBe("invalid-arguments");
+      const timeout = await call(server, "tvdoctor_findings", { scan_id: id, wait_ms: 1 }, 23);
+      expect(timeout.data).toMatchObject({ status: "pending", findings: [] });
+      const read = call(server, "tvdoctor_status", { scan_id: id, wait_ms: 20000 }, 24);
+      await server.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 24 } });
+      expect((await read).data).toMatchObject({ status: "pending", next_tool: "tvdoctor_status" });
+      const findings = call(server, "tvdoctor_findings", { scan_id: id, wait_ms: 20000 }, 25);
+      release();
+      expect((await findings).data).toMatchObject({ status: "partial", termination: ["duration"], findings: [{ id: ISSUE_ID }] });
+      expect(calls[0]?.signal?.aborted).toBe(false);
+    } finally {
+      release();
+      server.close();
+    }
+  });
+
+  it("does not report zero findings or offer an unreadable report after failure", async () => {
+    const { server } = await makeServer(async (request) => ({
+      ...resultFor(join(request.outputPath, "report.json")), status: "failed", issueCount: 0, highestSeverity: null,
+    }));
+    const id = await start(server);
+    const { data } = await call(server, "tvdoctor_status", { scan_id: id, wait_ms: 20000 });
+    expect(data).toMatchObject({ status: "failed", report_available: false, next_tool: null });
+    expect(data).not.toHaveProperty("issue_count");
+    const failed = await call(server, "tvdoctor_findings", { scan_id: id, wait_ms: 1000 });
+    expect(failed.data).toMatchObject({ code: "report-unavailable", scan_status: "failed" });
+    server.close();
+  });
+
   it("distinguishes pending, partial and cancellation without claiming completed coverage", async () => {
     let release: ((value: TestCommandResult) => void) | undefined;
     const waiting = new Promise<TestCommandResult>((resolveWait) => { release = resolveWait; });
@@ -1874,6 +2091,33 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
     wrongOrigin.close();
   });
 
+  it("keeps scan status pending while validating the candidate report", async () => {
+    let observation: Promise<Awaited<ReturnType<typeof call>>> | undefined;
+    let id = "";
+    const parse = protocol.parseTVDoctorReportJson;
+    const { server } = await makeServer(async (request) => {
+      await mkdir(request.outputPath, { recursive: true });
+      const reportPath = join(request.outputPath, "report.json");
+      const original = report();
+      const changed = { ...original, target: { ...original.target, location: "https://elsewhere.example" } };
+      await writeFile(reportPath, JSON.stringify(changed));
+      return resultFor(reportPath);
+    });
+    const spy = vi.spyOn(protocol, "parseTVDoctorReportJson").mockImplementation((...args) => {
+      observation ??= call(server, "tvdoctor_status", { scan_id: id });
+      return parse(...args);
+    });
+    try {
+      id = await start(server);
+      expect(await settle(server, id)).toMatchObject({ status: "failed", report_available: false });
+      expect((await observation)?.data).toMatchObject({ status: "pending" });
+      expect((await observation)?.data).not.toHaveProperty("report_available");
+    } finally {
+      spy.mockRestore();
+      server.close();
+    }
+  });
+
   it("rejects invalid and oversized report content rather than fabricating findings", async () => {
     const { server } = await makeServer(async (request) => {
       await mkdir(request.outputPath, { recursive: true });
@@ -1890,6 +2134,98 @@ describe("TVDoctor MCP JSON-RPC 2.0", () => {
 });
 
 describe("MCP production site and responsive scanners", () => {
+  it("fails a site scan before publishing completion when a route report is malformed", async () => {
+    const fixture = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("<p>Local fixture</p>");
+    });
+    await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
+    const address = fixture.address();
+    if (address === null || typeof address === "string") throw new Error("Fixture port unavailable.");
+    const { server } = await makeServer(async ({ outputPath }) => {
+      await mkdir(outputPath, { recursive: true });
+      const file = join(outputPath, "report.json");
+      await writeFile(file, "{ broken");
+      return resultFor(file);
+    });
+    try {
+      const { data } = await call(server, "tvdoctor_site", {
+        authorized: true, url: `http://127.0.0.1:${String(address.port)}/`, max_pages: 1,
+      });
+      const id = data["scan_id"];
+      if (typeof id !== "string") throw new Error("Site scan did not start.");
+      expect(await settle(server, id)).toMatchObject({ status: "failed", report_available: false });
+      expect((await call(server, "tvdoctor_findings", { scan_id: id })).data)
+        .toMatchObject({ code: "report-unavailable" });
+    } finally {
+      server.close();
+      await new Promise<void>((done) => fixture.close(() => done()));
+    }
+  });
+
+  it("reuses unchanged site route parses and rejects route reports changed after sealing", async () => {
+    const fixture = createServer((request, response) => {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(request.url === "/" ? '<a href="/second">Second route</a>' : "<p>Second route</p>");
+    });
+    await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
+    const address = fixture.address();
+    if (address === null || typeof address === "string") throw new Error("Fixture port unavailable.");
+    const origin = `http://127.0.0.1:${String(address.port)}`;
+    const parse = vi.spyOn(protocol, "parseTVDoctorReportJson");
+    const { server } = await makeServer(async ({ outputPath, target: route }) => {
+      await mkdir(outputPath, { recursive: true });
+      const page = report();
+      const pageId = route.endsWith("/second") ? "TVDOCTOR-NAV-TEST-B" : ISSUE_ID;
+      const file = join(outputPath, "report.json");
+      await writeFile(file, JSON.stringify({ ...page,
+        target: { ...page.target, location: `${origin}/` },
+        issues: page.issues.map((issue) => ({ ...issue, id: pageId })),
+      }));
+      return resultFor(file);
+    });
+    try {
+      const { data } = await call(server, "tvdoctor_site", { authorized: true, url: `${origin}/`, max_pages: 2 });
+      const id = data["scan_id"];
+      if (typeof id !== "string") throw new Error("Site scan did not start.");
+      const ready = await call(server, "tvdoctor_status", { scan_id: id, wait_ms: 20000 });
+      expect(ready.data).toMatchObject({ status: "completed", next_tool: "tvdoctor_site_index" });
+
+      const first = await call(server, "tvdoctor_findings", { scan_id: id, limit: 1 });
+      const warmCount = parse.mock.calls.length;
+      const second = await call(server, "tvdoctor_findings", { scan_id: id, limit: 1, offset: 1 });
+      expect(first.data).toMatchObject({ total_issues: 2, findings: [{ id: ISSUE_ID, route_number: 1 }] });
+      expect(second.data).toMatchObject({ total_issues: 2, findings: [{ id: "TVDOCTOR-NAV-TEST-B", route_number: 2 }] });
+      expect((await call(server, "tvdoctor_findings", { scan_id: id, limit: 2 })).data).toMatchObject({
+        total_issues: 2,
+        findings: [{ id: ISSUE_ID, route_number: 1 }, { id: "TVDOCTOR-NAV-TEST-B", route_number: 2 }],
+      });
+      expect((await call(server, "tvdoctor_findings", { scan_id: id, offset: 2 })).data)
+        .toMatchObject({ total_issues: 2, findings: [] });
+      expect(parse).toHaveBeenCalledTimes(warmCount);
+
+      const file = join(server.outputRoot, id, "pages", "002", "report.json");
+      const original = await readFile(file, "utf8");
+      const changed = original.replace(`${origin}/`, `http://localhost:${String(address.port)}/`);
+      expect(Buffer.byteLength(changed)).toBe(Buffer.byteLength(original));
+      await writeFile(file, changed);
+      const refused = await call(server, "tvdoctor_findings", { scan_id: id, limit: 1 });
+      expect(refused.data).toMatchObject({ code: "report-unavailable" });
+      expect(parse).toHaveBeenCalledTimes(warmCount);
+
+      await writeFile(file, original.replace("TVDOCTOR-NAV-TEST-B", "TVDOCTOR-NAV-TEST-C"));
+      const refreshed = await call(server, "tvdoctor_findings", { scan_id: id, limit: 1, offset: 1 });
+      expect(refreshed.data).toMatchObject({ code: "report-unavailable" });
+      await writeFile(file, original);
+      const restored = await call(server, "tvdoctor_findings", { scan_id: id, limit: 1, offset: 1 });
+      expect(restored.data).toMatchObject({ findings: [{ id: "TVDOCTOR-NAV-TEST-B", route_number: 2 }] });
+    } finally {
+      server.close();
+      parse.mockRestore();
+      await new Promise<void>((done) => fixture.close(() => done()));
+    }
+  });
+
   it("runs actual site route discovery and responsive Chromium audits with owned index inspection", async () => {
     const requests: string[] = [];
     const fixture = createServer((request, response) => {
@@ -1945,14 +2281,12 @@ describe("MCP production site and responsive scanners", () => {
         path: "video/demo.webm", mediaType: "video/webm", byteLength: 128, sha256: null });
       await writeFile(pageReport, JSON.stringify(storedPage));
       const { data: mediaList } = await call(server, "tvdoctor_evidence", { scan_id: siteId });
-      expect(mediaList["artifacts"]).toEqual(expect.arrayContaining([expect.objectContaining({
-        id: "site:001:controlled-video", kind: "video", media_type: "video/webm",
-      })]));
+      expect(mediaList).toMatchObject({ code: "report-unavailable" });
       const { data: deniedVideo } = await call(server, "tvdoctor_evidence", {
         scan_id: siteId, artifact_id: "site:001:controlled-video",
         include_content: true, acknowledge_sensitive: true,
       });
-      expect(deniedVideo).toMatchObject({ code: "content-unavailable" });
+      expect(deniedVideo).toMatchObject({ code: "report-unavailable" });
 
       const { data: withSpa } = await call(server, "tvdoctor_site", {
         authorized: true, url: localUrl, max_pages: 1, explore_spa: true,
@@ -2029,6 +2363,7 @@ describe("MCP production site and responsive scanners", () => {
       if (typeof responsiveId !== "string") throw new Error("Responsive scan did not start.");
       const responsiveStatus = await settle(server, responsiveId, 90_000);
       expect(responsiveStatus["scan_type"]).toBe("responsive");
+      expect(responsiveStatus["next_tool"]).toBe("tvdoctor_responsive_index");
       expect(["completed", "partial"]).toContain(responsiveStatus["status"]);
       expect(responsiveStatus["report_available"]).toBe(true);
       const { data: matrix } = await call(server, "tvdoctor_responsive_index", { scan_id: responsiveId });
@@ -2557,8 +2892,8 @@ describe("MCP production single-page scan coverage", () => {
       const id = await start(server, {
         url: `http://127.0.0.1:${String(address.port)}/`, max_actions: 1, screenshots: false,
       });
-      expect(await settle(server, id, 20_000)).toMatchObject({ status: "partial", report_available: true });
-      const { data } = await call(server, "tvdoctor_findings", { scan_id: id });
+      const { data } = await call(server, "tvdoctor_findings", { scan_id: id, wait_ms: 20_000 });
+      expect(data).toMatchObject({ status: "partial", report_available: true });
       expect(data).toMatchObject({
         status: "partial", termination: ["actions"],
         coverage: {

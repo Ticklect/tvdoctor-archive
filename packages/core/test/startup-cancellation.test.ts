@@ -52,7 +52,10 @@ describe("startup restoration cancellation", () => {
       wait: async () => undefined,
     });
     expect(result.status).toBe("ready");
-    expect(reset).toHaveBeenCalledTimes(3);
+    // The initial stable capture is the first reset-verification sample when
+    // no startup policy changed the state; one independent fresh reset remains.
+    expect(reset).toHaveBeenCalledTimes(2);
+    expect(snapshot).toHaveBeenCalledTimes(4);
     for (const call of reset.mock.calls) {
       expect(call[1]).toEqual({ signal: preparationController.signal });
     }

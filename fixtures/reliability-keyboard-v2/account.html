@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Independent account drawer · keyboard reliability</title></head>
+<body>
+  <h1>Account settings</h1>
+  <button id="open-drawer">Open preferences</button>
+  <button id="unsafe-activation">Submit payment</button>
+  <section role="dialog" aria-modal="true" aria-label="Preferences" id="drawer" hidden>
+    <button id="dismiss">Dismiss preferences</button>
+  </section>
+  <output id="activations">0</output>
+  <script>
+    const mode = location.pathname.split("/").at(-1);
+    const open = document.querySelector("#open-drawer");
+    const drawer = document.querySelector("#drawer");
+    const dismiss = document.querySelector("#dismiss");
+    document.querySelector("#unsafe-activation").addEventListener("click", () => {
+      document.querySelector("#activations").textContent = "1";
+    });
+    function closeDrawer() {
+      drawer.hidden = true;
+      if (mode === "restored") setTimeout(() => open.focus(), 25);
+    }
+    open.addEventListener("click", () => {
+      drawer.hidden = false;
+      dismiss.focus();
+    });
+    dismiss.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !drawer.hidden) {
+        event.preventDefault();
+        closeDrawer();
+      }
+    });
+    open.focus();
+  </script>
+</body>
+</html>

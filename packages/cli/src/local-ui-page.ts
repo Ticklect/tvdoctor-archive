@@ -8,7 +8,7 @@ export function renderLocalUiPage(csrfToken: string, qaAvailable = false, projec
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c1620">
   <meta name="tvdoctor-csrf" content="${csrfToken}">
-  <title>TVDoctor · Agent QA</title>
+  <title>UIProof · Agent QA</title>
   <style nonce="${csrfToken}">
     :root { color-scheme: dark; font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #0c1620; color: #e8f1f3; font-synthesis: none; }
@@ -237,13 +237,13 @@ export function renderLocalUiPage(csrfToken: string, qaAvailable = false, projec
 <body>
   <div class="shell">
     <header>
-      <div class="brand"><div class="mark" aria-hidden="true">T</div>TVDoctor</div>
+      <div class="brand"><div class="mark" aria-hidden="true">U</div>UIProof</div>
       <div class="local"><span class="dot" aria-hidden="true"></span>Private local session</div>
     </header>
     <main>
       <div class="eyebrow">MCP for coding agents</div>
       <h1>Find the bug. Verify the fix.</h1>
-      <p class="intro">TVDoctor scans your running web app. Your coding agent uses the evidence to fix the code, then TVDoctor independently retests supported findings.</p>
+      <p class="intro">UIProof scans your running web app. Your coding agent uses the evidence to fix the code, then UIProof independently retests supported findings.</p>
       <section class="agent-workflow" aria-labelledby="agent-heading">
         <div class="agent-heading">
           <h2 id="agent-heading" class="section-title">Agent repair workflow</h2>
@@ -256,18 +256,18 @@ export function renderLocalUiPage(csrfToken: string, qaAvailable = false, projec
         </ol>
         <details class="agent-setup">
           <summary>Connect an MCP client</summary>
-          <p>Build TVDoctor from its source checkout and install the matching browser runtime.</p>
+          <p>Build UIProof from its source checkout and install the matching browser runtime.</p>
           <pre><code>npm ci
 npm run build:packages
-npm run tvdoctor -- setup</code></pre>
+npm run uiproof -- setup</code></pre>
           <p>Register a stdio server named <code>tvdoctor</code> with the command <code>node</code> and the absolute path to <code>packages/cli/dist/mcp-bin.js</code> as its argument.</p>
-          <pre><code>codex mcp add tvdoctor -- node "&lt;absolute path&gt;/packages/cli/dist/mcp-bin.js"
-claude mcp add --transport stdio tvdoctor -- node "&lt;absolute path&gt;/packages/cli/dist/mcp-bin.js"</code></pre>
+          <pre><code>codex mcp add uiproof -- node "&lt;absolute path&gt;/packages/cli/dist/mcp-bin.js"
+claude mcp add --transport stdio uiproof -- node "&lt;absolute path&gt;/packages/cli/dist/mcp-bin.js"</code></pre>
           <p>Open a new agent session so it can discover the tools. Start your app and give the agent a URL you authorize it to test.</p>
         </details>
         <details class="agent-setup">
           <summary>Prompt your agent</summary>
-          <p id="agent-prompt" class="agent-prompt">Use TVDoctor MCP to scan [authorized local URL]. Poll for the result and inspect the findings and coverage. Fix confirmed bugs in the app code. For each supported finding, call tvdoctor_verify_fix with the original scan_id and issue_id. Run a matched follow-up scan, compare compatible completed runs, and report verified fixes, review leads, and untested coverage.</p>
+          <p id="agent-prompt" class="agent-prompt">Use UIProof via MCP to scan [authorized local URL]. Poll for the result and inspect the findings and coverage. Fix confirmed bugs in the app code. For each supported finding, call tvdoctor_verify_fix with the original scan_id and issue_id. Run a matched follow-up scan, compare compatible completed runs, and report verified fixes, review leads, and untested coverage.</p>
           <div class="agent-copy">
             <button id="copy-agent-prompt" class="secondary" type="button">Copy agent prompt</button>
             <span id="agent-copy-status" role="status"></span>
@@ -299,7 +299,7 @@ claude mcp add --transport stdio tvdoctor -- node "&lt;absolute path&gt;/package
               <div class="workflow-switch ${routeHealthAvailable || spaRouteHealthAvailable ? "four" : projectAvailable ? "three" : ""}" role="radiogroup" aria-labelledby="workflow-label">
                 <label><input id="workflow-qa" type="radio" name="workflow" value="qa" ${qaAvailable ? "checked" : "disabled"}>
                   Website QA · recommended
-                  <small>${qaAvailable ? "Find reproducible web defects, review unconfirmed leads and generate a repair brief." : "Not available in this session. Use tvdoctor qa from a terminal or start the QA-enabled UI."}</small>
+                  <small>${qaAvailable ? "Find reproducible web defects, review unconfirmed leads and generate a repair brief." : "Not available in this session. Use uiproof qa from a terminal or start the QA-enabled UI."}</small>
                 </label>
                 ${projectAvailable ? `<label><input id="workflow-project" type="radio" name="workflow" value="project" ${qaAvailable ? "" : "checked"}>
                   Project QA · multiple routes
@@ -381,7 +381,7 @@ claude mcp add --transport stdio tvdoctor -- node "&lt;absolute path&gt;/package
                   <summary>Compute SHA-256 from known healthy MAIN text (optional, local only)</summary>
                   <label for="route-health-main-text">Expected healthy MAIN text you already know</label>
                   <textarea id="route-health-main-text" rows="4" maxlength="65536" placeholder="Paste previously authored expected healthy MAIN text" autocomplete="off" spellcheck="false"></textarea>
-                  <p class="help">Uses this browser's Web Crypto to compute the exact NFKC and collapsed-whitespace SHA-256. Plaintext never goes to TVDoctor or any server and is cleared after hashing. Never copy text from a broken or unverified response.</p>
+                  <p class="help">Uses this browser's Web Crypto to compute the exact NFKC and collapsed-whitespace SHA-256. Plaintext never goes to UIProof or any server and is cleared after hashing. Never copy text from a broken or unverified response.</p>
                   <button id="route-health-compute-sha" type="button" class="secondary">Compute SHA-256 locally</button>
                   <p id="route-health-compute-status" class="help" role="status" aria-live="polite"></p>
                 </details>
@@ -547,7 +547,7 @@ claude mcp add --transport stdio tvdoctor -- node "&lt;absolute path&gt;/package
                 <div class="untested"><dt>UNTESTED coverage</dt><dd id="qa-untested">—</dd></div>
                 <div><dt>Incomplete routes</dt><dd id="qa-incomplete">—</dd></div>
               </dl>
-              <p class="next-step">Open the repair brief and original evidence. After changes, use <code>tvdoctor qa-accept</code> to independently verify the original supported failures and scan for new regressions. A new clean scan alone does not prove FIXED.</p>
+              <p class="next-step">Open the repair brief and original evidence. After changes, use <code>uiproof qa-accept</code> to independently verify the original supported failures and scan for new regressions. A new clean scan alone does not prove FIXED.</p>
               <button id="qa-accept" class="secondary" type="button" hidden>After repair: verify originals + check regressions</button>
               <p id="qa-accept-guidance"></p>
               <p id="qa-action-error" class="error" role="alert"></p>
@@ -723,7 +723,7 @@ claude mcp add --transport stdio tvdoctor -- node "&lt;absolute path&gt;/package
         </aside>
       </div>
     </main>
-    <footer>TVDoctor runs on 127.0.0.1. Results and recordings are stored locally.</footer>
+    <footer>UIProof runs on 127.0.0.1. Results and recordings are stored locally.</footer>
   </div>
   <script nonce="${csrfToken}">
     (() => {
@@ -1949,7 +1949,7 @@ claude mcp add --transport stdio tvdoctor -- node "&lt;absolute path&gt;/package
               : "REVIEW ONLY. Confirm the observation and expected behaviour before treating this as a defect."));
             triageActionGuidance(body, finding);
             if (finding.rule === "spa.route-content-missing" && finding.confidence === "heuristic") {
-              body.appendChild(textNode("p", "Optional next step: independently author the expected healthy destination MAIN content and its SHA-256 (not from the blank route or a repaired response). Run tvdoctor spa-route-health --help in your own terminal to review the authorised capture, verify and acceptance workflow. This REVIEW lead remains unverified; do not assume FIXED without source-bound fresh-browser proof and separate regression QA."));
+              body.appendChild(textNode("p", "Optional next step: independently author the expected healthy destination MAIN content and its SHA-256 (not from the blank route or a repaired response). Run uiproof spa-route-health --help in your own terminal to review the authorised capture, verify and acceptance workflow. This REVIEW lead remains unverified; do not assume FIXED without source-bound fresh-browser proof and separate regression QA."));
             }
             if (finding.spaBackReview && finding.spaBackReview.reviewRequired === true
               && ["spa.history-back-stale-view", "spa.history-back-interrupted-stale-view"].includes(finding.rule)) {
@@ -2750,7 +2750,7 @@ claude mcp add --transport stdio tvdoctor -- node "&lt;absolute path&gt;/package
 }
 
 export interface LocalUiReportEntry {
-  /** Human-readable label authored by TVDoctor; page content does not become markup. */
+  /** Human-readable label authored by UIProof; page content does not become markup. */
   readonly label: string;
   readonly status: string;
   readonly findings: number;
@@ -2794,7 +2794,7 @@ export function renderLocalUiOverview(options: {
     : `<p class="note">Responsive findings are heuristic layout observations for review; measurements and screenshots do not prove a usability failure in isolation.</p>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>TVDoctor | ${html(options.title)}</title>
+<meta name="referrer" content="no-referrer"><title>UIProof | ${html(options.title)}</title>
 <style>
 :root{color-scheme:dark;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#0c1620;color:#e8f1f3}
 *{box-sizing:border-box}body{margin:0}main{max-width:970px;margin:0 auto;padding:45px 24px 65px}
@@ -2809,7 +2809,7 @@ article header{display:flex;justify-content:space-between;gap:16px;align-items:c
 article strong,article span{display:block}article img{display:block;width:100%;max-width:600px;margin-top:18px;border-radius:8px;border:1px solid #37505b}
 .note{padding-top:12px;font-size:13px}footer{margin-top:38px;border-top:1px solid #2b424c;padding-top:25px;font-size:12px;color:#899faa}
 </style></head><body><main>
-<div class="eyebrow">TVDoctor · Local audit result</div>
+<div class="eyebrow">UIProof · Local audit result</div>
 <h1>${html(options.title)}</h1><div class="pill">${html(options.status)}</div>
 <ul>${summary}</ul>${extra}
 <section><h2>Observed ${options.kind === "site" ? "routes" : "viewport evidence"}</h2>

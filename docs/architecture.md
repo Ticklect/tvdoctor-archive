@@ -1,6 +1,6 @@
 # Architecture
 
-TVDoctor separates platform control, deterministic exploration, remote-navigation
+UIProof separates platform control, deterministic exploration, remote-navigation
 diagnosis, evidence production, replay, and optional baseline comparison. That
 separation is the main compatibility boundary for new drivers and packs.
 
@@ -131,5 +131,5 @@ artifacts before sharing. Filesystem paths, APKs, output roots, device serials,
 and CI credentials are trusted operator inputs and must never be derived from a
 target page.
 
-TVDoctor is local-first. AI-coder output is plain derived Markdown; no AI service
+UIProof is local-first. AI-coder output is plain derived Markdown; no AI service
 or network account is required by the core workflow.

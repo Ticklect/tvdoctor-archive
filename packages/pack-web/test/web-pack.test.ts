@@ -575,6 +575,31 @@ describe("M7 web pack", () => {
     expect(abortedBeforeReturn).toBe(true);
   });
 
+  test("forwards external cancellation to prepared restoration and forbids subsequent driver input", async () => {
+    const controller = new AbortController();
+    let announceStart: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => { announceStart = resolve; });
+    let restoreSignal: AbortSignal | undefined;
+    const session = new WebPackSession(new FakeWebDriver(), {
+      signal: controller.signal,
+      restoreInitialState: async (options) => {
+        restoreSignal = options?.signal;
+        announceStart?.();
+        await new Promise<void>((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true });
+        });
+      },
+    }, { ...DEFAULT_WEB_PACK_BUDGETS, maxDurationMs: 2_000 });
+    const pending = session.restore();
+    await started;
+    controller.abort("private cancellation detail");
+    await expect(pending).rejects.toMatchObject({ reason: "cancelled" });
+    expect(restoreSignal?.aborted).toBe(true);
+    await expect(session.press("RIGHT", "probe")).rejects.toMatchObject({
+      reason: "cancelled", message: "The web pack was cancelled.",
+    });
+  });
+
   test("keeps six stages independent and reports exactly the five intended defect domains", async () => {
     const result = await runWebPack(new FakeWebDriver(), fullOptions());
 
@@ -644,6 +669,187 @@ describe("M7 web pack", () => {
       "search-key-v",
       "search-key-a",
     ]));
+  });
+
+  test("reuses the completed initial keyboard graph without changing query/result action order", async () => {
+    const driver = new FakeWebDriver();
+    const result = await runSearchStage(driver, fullOptions());
+    const query = result.observations.find((item) => item.kind === "search-query");
+
+    expect(query?.status).toBe("available");
+    expect(query?.sequence).toEqual([
+      "DOWN", "SELECT", "DOWN", "SELECT", "RIGHT", "SELECT", "RIGHT", "SELECT", "RIGHT", "SELECT",
+    ]);
+    const resultSequence = result.observations.find((item) => item.kind === "search-result-details")?.sequence;
+    expect(resultSequence?.slice(0, query?.sequence.length)).toEqual(query?.sequence);
+    expect(resultSequence?.at(-1)).toBe("SELECT");
+    expect(driver.pressCount).toBeLessThan(200);
+  });
+
+  test("continues cached keyboard routes from each fresh post-SELECT snapshot", async () => {
+    const result = await runWebPack(new FakeWebDriver(), {
+      ...fullOptions(),
+      stages: ["search"],
+    });
+    const query = result.stages[0]?.observations.find((item) => item.kind === "search-query");
+
+    expect(query?.status).toBe("available");
+    expect(query?.sequence).toEqual([
+      "DOWN", "SELECT", "DOWN", "SELECT", "RIGHT", "SELECT", "RIGHT", "SELECT", "RIGHT", "SELECT",
+    ]);
+    expect(result.statistics.resets).toBeLessThan(34);
+    expect(result.statistics.physicalActions).toBeLessThan(181);
+    expect(result.statistics.snapshots).toBeGreaterThan(0);
+  });
+
+  test("falls back to reset-relative discovery when a fresh keyboard focus snapshot is unavailable", async () => {
+    class MissingFreshFocusDriver extends FakeWebDriver {
+      #hideNextFocusSnapshot = false;
+      #injected = false;
+
+      public override async press(key: RemoteKey): Promise<ActionResult> {
+        const result = await super.press(key);
+        if (!this.#injected && key === "SELECT" && this.selectedIds.at(-1) === "search-key-n") {
+          this.#injected = true;
+          this.#hideNextFocusSnapshot = true;
+        }
+        return result;
+      }
+
+      public override async snapshot(): Promise<StateSnapshot> {
+        const snapshot = await super.snapshot();
+        if (!this.#hideNextFocusSnapshot) return snapshot;
+        this.#hideNextFocusSnapshot = false;
+        return {
+          ...snapshot,
+          focusedElement: unavailableObservation("Injected one-time focus observation gap."),
+          uiTree: unavailableObservation("Injected one-time focus observation gap."),
+        };
+      }
+    }
+
+    const normal = await runWebPack(new FakeWebDriver(), { ...fullOptions(), stages: ["search"] });
+    const fallback = await runWebPack(new MissingFreshFocusDriver(), { ...fullOptions(), stages: ["search"] });
+    const normalQuery = normal.stages[0]?.observations.find((item) => item.kind === "search-query");
+    const fallbackQuery = fallback.stages[0]?.observations.find((item) => item.kind === "search-query");
+
+    expect(fallbackQuery?.status, JSON.stringify(fallback, null, 2)).toBe("available");
+    expect(fallbackQuery?.sequence).toEqual(normalQuery?.sequence);
+    expect(fallback.statistics.physicalActions).toBeGreaterThan(normal.statistics.physicalActions);
+    expect(fallback.statistics.resets).toBeGreaterThan(normal.statistics.resets);
+  });
+
+  test("does not continue cached keyboard navigation after an applied but unsettled action", async () => {
+    class UnsettledOnceDriver extends FakeWebDriver {
+      readonly #target: "RIGHT" | "SELECT";
+      #injected = false;
+
+      public constructor(target: "RIGHT" | "SELECT") {
+        super();
+        this.#target = target;
+      }
+
+      public override async press(key: RemoteKey): Promise<ActionResult> {
+        const result = await super.press(key);
+        if (!this.#injected
+          && key === this.#target
+          && this.selectedIds.includes("search-key-n")) {
+          this.#injected = true;
+          return { ...result, message: "Input was delivered, but the page did not reach the configured stability threshold." };
+        }
+        return result;
+      }
+    }
+
+    const normal = await runWebPack(new FakeWebDriver(), { ...fullOptions(), stages: ["search"] });
+    for (const target of ["RIGHT", "SELECT"] as const) {
+      const fallback = await runWebPack(new UnsettledOnceDriver(target), {
+        ...fullOptions(),
+        stages: ["search"],
+      });
+      const normalQuery = normal.stages[0]?.observations.find((item) => item.kind === "search-query");
+      const fallbackQuery = fallback.stages[0]?.observations.find((item) => item.kind === "search-query");
+
+      expect(fallbackQuery?.status, JSON.stringify(fallback, null, 2)).toBe("available");
+      expect(fallbackQuery?.sequence).toEqual(normalQuery?.sequence);
+      expect(fallback.statistics.resets).toBeGreaterThan(normal.statistics.resets);
+    }
+  });
+
+  test("falls back to full per-character expansion when the initial keyboard graph is incomplete", async () => {
+    const cachedDriver = new FakeWebDriver();
+    const cached = await runSearchStage(cachedDriver, fullOptions());
+    const fallbackDriver = new FakeWebDriver();
+    const fallback = await runSearchStage(fallbackDriver, {
+      ...fullOptions(),
+      budgets: { ...DEFAULT_WEB_PACK_BUDGETS, maxLocalDepth: 1 },
+    });
+
+    expect(cached.observations.find((item) => item.kind === "search-query")?.status).toBe("available");
+    expect(fallback.observations.find((item) => item.kind === "search-query")?.status).toBe("available");
+    expect(fallback.observations.find((item) => item.kind === "search-query")?.sequence)
+      .toEqual(cached.observations.find((item) => item.kind === "search-query")?.sequence);
+    expect(fallbackDriver.pressCount).toBeGreaterThan(cachedDriver.pressCount);
+  });
+
+  test("keeps the physical-action budget exact when cached routes are available", async () => {
+    const result = await runWebPack(new FakeWebDriver(), {
+      ...fullOptions(),
+      stages: ["search"],
+      budgets: { ...DEFAULT_WEB_PACK_BUDGETS, maxActions: 25 },
+    });
+
+    expect(result.termination.reason).toBe("max-actions");
+    expect(result.termination.complete).toBe(false);
+    expect(result.statistics.physicalActions).toBe(25);
+    expect(result.statistics.physicalActions).toBeLessThanOrEqual(result.budgets.maxActions);
+  });
+
+  test("preserves the pack-wide deadline on a cached keyboard route", async () => {
+    class PendingCachedRouteDriver extends FakeWebDriver {
+      public routeSignal: AbortSignal | undefined;
+
+      public override press(key: RemoteKey, options?: DriverOperationOptions): Promise<ActionResult> {
+        if (this.selectedIds.includes("search-key-n") && key === "RIGHT") {
+          this.routeSignal = options?.signal;
+          return new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true });
+          });
+        }
+        return super.press(key);
+      }
+    }
+
+    const driver = new PendingCachedRouteDriver();
+    const result = await runWebPack(driver, {
+      ...fullOptions(),
+      stages: ["search"],
+      budgets: { ...DEFAULT_WEB_PACK_BUDGETS, maxDurationMs: 100 },
+    });
+
+    expect(result.status).toBe("partial");
+    expect(result.termination.reason).toBe("max-duration");
+    expect(driver.routeSignal?.aborted).toBe(true);
+  });
+
+  test("does not swallow driver errors while attempting a cached keyboard route", async () => {
+    class FailingCachedRouteDriver extends FakeWebDriver {
+      public override press(key: RemoteKey): Promise<ActionResult> {
+        if (this.selectedIds.includes("search-key-n") && key === "RIGHT") {
+          return Promise.reject(new Error("injected cached keyboard route failure"));
+        }
+        return super.press(key);
+      }
+    }
+
+    const result = await runWebPack(new FailingCachedRouteDriver(), {
+      ...fullOptions(),
+      stages: ["search"],
+    });
+
+    expect(result.status).toBe("error");
+    expect(result.termination.reason).toBe("driver-error");
+    expect(result.termination.detail).toContain("injected cached keyboard route failure");
   });
 
   test("uses only an explicit system/driver text hook when a remote key is absent", async () => {
@@ -800,6 +1006,47 @@ describe("M7 web pack", () => {
       message: `bounded log ${String(index)}`,
     }));
     const result = await runCrashStage(driver, { budgets: { maxLogs: 2 } });
+    expect(result.status).toBe("unobservable");
+    expect(result.issues).toEqual([]);
+  });
+
+  test("marks retained healthy logs inconclusive when older errors could have been evicted", async () => {
+    const driver = new FakeWebDriver() as FakeWebDriver & {
+      getLogSnapshot(): Promise<{ logs: readonly LogEntry[]; droppedEntries: number }>;
+    };
+    driver.logs = [{
+      timestamp: "2026-08-22T00:00:01.000Z",
+      level: "info",
+      message: "later benign message",
+    }];
+    driver.getLogSnapshot = () => Promise.resolve({ logs: driver.logs, droppedEntries: 500 });
+
+    const result = await runWebPack(driver, { stages: ["crash"] });
+    expect(result.status).toBe("partial");
+    expect(result.stages[0]?.status).toBe("partial");
+    expect(result.issues).toEqual([]);
+    expect(result.stages[0]?.detail).toContain("500 earlier logs were discarded");
+    expect(result.stages[0]?.observations.find((item) => item.kind === "driver-logs")?.status).toBe("partial");
+  });
+
+  test("preserves known crash errors even when other logs have been lost", async () => {
+    const driver = new FakeWebDriver() as FakeWebDriver & {
+      getLogSnapshot(): Promise<{ logs: readonly LogEntry[]; droppedEntries: number }>;
+    };
+    driver.getLogSnapshot = () => Promise.resolve({ logs: driver.logs, droppedEntries: 2 });
+    const result = await runCrashStage(driver);
+    expect(result.status).toBe("failed");
+    expect(result.issues.map((issue) => issue.rule)).toEqual(["crash.console-error"]);
+    expect(result.observations.find((item) => item.kind === "driver-logs")?.status).toBe("partial");
+  });
+
+  test("does not turn invalid log-loss metadata into a clean crash pass", async () => {
+    const driver = new FakeWebDriver() as FakeWebDriver & {
+      getLogSnapshot(): Promise<{ logs: readonly LogEntry[]; droppedEntries: number }>;
+    };
+    driver.logs = [];
+    driver.getLogSnapshot = () => Promise.resolve({ logs: driver.logs, droppedEntries: -1 });
+    const result = await runCrashStage(driver);
     expect(result.status).toBe("unobservable");
     expect(result.issues).toEqual([]);
   });

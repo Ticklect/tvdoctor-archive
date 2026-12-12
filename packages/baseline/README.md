@@ -1,6 +1,6 @@
 # `@tvdoctor/baseline`
 
-Versioned, semantic current-vs-baseline comparison for TVDoctor report runs.
+Versioned, semantic current-vs-baseline comparison for UIProof report runs.
 
 The comparator reports new and resolved issues, added/removed screens and focus targets,
 changed navigation transitions, and latency regressions. It deliberately fails closed when

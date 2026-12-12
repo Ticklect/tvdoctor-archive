@@ -126,19 +126,19 @@ async function offerReportActions(
   if (action === null || action === 3) return;
   if (action === 0) {
     write(context, await actions.openReport(reportPath)
-      ? "TVDoctor sent the report to your default viewer."
-      : `TVDoctor could not open the report. Open it manually: ${reportPath}`);
+      ? "UIProof sent the report to your default viewer."
+      : `UIProof could not open the report. Open it manually: ${reportPath}`);
     return;
   }
   if (action === 1) {
     write(context, await actions.showFolder(reportPath)
-      ? "TVDoctor opened the report folder."
-      : `TVDoctor could not open the report folder. Open it manually: ${dirname(reportPath)}`);
+      ? "UIProof opened the report folder."
+      : `UIProof could not open the report folder. Open it manually: ${dirname(reportPath)}`);
     return;
   }
   write(context, await actions.copyPath(reportPath)
     ? "Report path copied to the clipboard."
-    : `TVDoctor could not copy the path. Copy it manually: ${reportPath}`);
+    : `UIProof could not copy the path. Copy it manually: ${reportPath}`);
 }
 
 async function chooseStartupPolicy(
@@ -147,12 +147,12 @@ async function chooseStartupPolicy(
   detection: WebsiteStartupDetection,
 ): Promise<"reject" | "accept" | null> {
   if (detection.status !== "blocked") return null;
-  write(context, `TVDoctor found a ${friendlyBlocker(detection.blockerKind ?? "startup")}.`);
+  write(context, `UIProof found a ${friendlyBlocker(detection.blockerKind ?? "startup")}.`);
   if (detection.blockerKind !== "consent-wall") {
-    write(context, "TVDoctor will leave this setup screen unchanged. Complete it manually, then rerun the scan.");
+    write(context, "UIProof will leave this setup screen unchanged. Complete it manually, then rerun the scan.");
     return null;
   }
-  const choice = await terminal.select("How should TVDoctor continue?", [
+  const choice = await terminal.select("How should UIProof continue?", [
     { label: "Reject cookies and continue", detail: "Recommended when available" },
     { label: "Accept cookies and continue" },
     { label: "Leave unchanged and stop" },
@@ -166,7 +166,7 @@ async function runWebsite(
   terminal: StartTerminal,
 ): Promise<number> {
   if (context.operations?.testTarget === undefined) {
-    context.io.writeStderr("Web auditing is unavailable in this TVDoctor installation.\n");
+    context.io.writeStderr("Web auditing is unavailable in this UIProof installation.\n");
     return 4;
   }
   if (!await ensureWebRuntime(context)) return 1;
@@ -196,7 +196,7 @@ async function runWebsite(
       startupDecision = decision ?? undefined;
     }
     const outputPath = defaultOutputDirectory({ target, mode });
-    write(context, `TVDoctor - ${mode === "quick" ? "Quick navigation scan" : "Deep navigation scan"}`);
+    write(context, `UIProof - ${mode === "quick" ? "Quick navigation scan" : "Deep navigation scan"}`);
     write(context, `Target: ${target}`);
     write(context, "Platform: Website");
     write(context, "Scope: Remote navigation (use the CLI for advanced diagnostic packs)");
@@ -235,7 +235,7 @@ async function runAndroid(
   if (context.operations?.androidPreflight === undefined
     || context.operations.inspectApk === undefined
     || context.operations.scanAndroidApk === undefined) {
-    context.io.writeStderr("Android TV testing is unavailable in this TVDoctor installation.\n");
+    context.io.writeStderr("Android TV testing is unavailable in this UIProof installation.\n");
     return 4;
   }
   const preflight = await context.operations.androidPreflight();
@@ -249,7 +249,7 @@ async function runAndroid(
     for (const device of preflight.devices) {
       write(context, `${device.serial}: ${device.detail ?? device.state}`);
     }
-    write(context, "Start or connect an Android TV device, accept its ADB authorisation prompt, then rerun TVDoctor.");
+    write(context, "Start or connect an Android TV device, accept its ADB authorisation prompt, then rerun UIProof.");
     return 1;
   }
   let selectedDeviceIndex: number | null;
@@ -292,7 +292,7 @@ async function runAndroid(
       if (apk.versionName !== null) write(context, `Version: ${apk.versionName}`);
       write(context, `Architectures: ${apk.supportedAbis.join(", ") || "unknown"}`);
       if (!compatibility.compatible) {
-        write(context, "TVDoctor cannot run this APK on the selected device.");
+        write(context, "UIProof cannot run this APK on the selected device.");
         for (const blocker of compatibility.blockers) write(context, blocker);
         continue;
       }
@@ -308,7 +308,7 @@ async function runAndroid(
         platform: device.manufacturer?.trim().toLowerCase() === "amazon" ? "fire-tv" : "android-tv",
         mode: scanChoice === 0 ? "quick" : "deep",
       });
-      write(context, "Starting the Android scan. TVDoctor will stop the tested app afterward; the emulator and installed APK remain.");
+      write(context, "Starting the Android scan. UIProof will stop the tested app afterward; the emulator and installed APK remain.");
       const progress = new ProgressRenderer(terminal.isInteractive, (line) => write(context, line));
       const result = await context.operations.scanAndroidApk({
         ...(preflight.adbPath === null ? {} : { adbPath: preflight.adbPath }),
@@ -321,7 +321,7 @@ async function runAndroid(
         onSetupScreen: async (detection) => {
           const focused = detection.controls.find((control) => control.focused);
           const choice = await terminal.select(
-            `TVDoctor found a ${detection.kind} screen. How should it continue?`,
+            `UIProof found a ${detection.kind} screen. How should it continue?`,
             [
               { label: "Leave unchanged and stop", detail: "Recommended when the choice is unclear" },
               {
@@ -358,7 +358,7 @@ async function runAndroid(
       }
       return result.status === "failed" ? 4 : result.status === "partial" ? 3 : 0;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "TVDoctor could not inspect this APK.";
+      const message = error instanceof Error ? error.message : "UIProof could not inspect this APK.";
       if (/No usable aapt\/aapt2/iu.test(message)) {
         write(context, "APK inspection needs Android SDK build-tools. Install them with Android Studio or: sdkmanager \"build-tools;36.0.0\"");
       } else {
@@ -375,12 +375,12 @@ export async function runGuidedStart(
   const terminal = context.startTerminal;
   if (terminal === undefined || !terminal.isInteractive) {
     context.io.writeStderr(
-      "TVDoctor start requires an interactive terminal; use tvdoctor test URL [options] in CI.\n",
+      "UIProof start requires an interactive terminal; use uiproof test URL [options] in CI.\n",
     );
     return 2;
   }
   try {
-    write(context, "TVDoctor");
+    write(context, "UIProof");
     const home = await terminal.select("What would you like to test?", [
       { label: "Website" },
       { label: "Android TV app", detail: "Experimental" },

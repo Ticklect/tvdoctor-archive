@@ -146,7 +146,11 @@ ${artifacts.map((artifact) => artifactMarkdown(artifact, artifactPrefix)).join("
 }
 
 export function renderReportMarkdown(report: TVDoctorReportV1, artifactPrefix = ""): string {
-  const valid = validReport(report);
+  return renderReportMarkdownFromSanitised(validReport(report), artifactPrefix);
+}
+
+/** Internal bundle path: caller guarantees `valid` passed sanitiseReportForOutput. */
+export function renderReportMarkdownFromSanitised(valid: TVDoctorReportV1, artifactPrefix = ""): string {
   const counts = issueCounts(valid);
   const incompleteCoverage = [
     ...valid.coverage.packs
@@ -157,7 +161,7 @@ export function renderReportMarkdown(report: TVDoctorReportV1, artifactPrefix = 
   const partialWarning = valid.run.status === "partial"
     ? `> **INCONCLUSIVE — PARTIAL RUN**\n>\n> This report describes only completed coverage. Do not interpret absent findings as a pass.\n>\n> Recorded reasons: ${incompleteCoverage.join("; ") || "The run ended before all requested coverage completed; no more-specific reason was recorded."}\n\n`
     : valid.run.status === "failed"
-      ? "> **RUN FAILED — NOT A TARGET PASS**\n>\n> TVDoctor could not complete this audit. Zero findings do not mean the target passed.\n\n"
+      ? "> **RUN FAILED — NOT A TARGET PASS**\n>\n> UIProof could not complete this audit. Zero findings do not mean the target passed.\n\n"
       : "";
   const severitySummary = ISSUE_SEVERITIES.map((severity) => `| ${severity.toUpperCase()} | ${String(counts[severity] ?? 0)} |`).join("\n");
   const actionability = actionabilityCounts(valid);
@@ -165,7 +169,7 @@ export function renderReportMarkdown(report: TVDoctorReportV1, artifactPrefix = 
     const issues = valid.issues.filter((issue) => findingActionability(issue) === label);
     return issues.length === 0 ? "" : `## ${label}\n\n${issues.map((issue) => issueMarkdown(valid, issue, artifactPrefix)).join("\n")}`;
   }).filter((group) => group.length > 0).join("\n");
-  return `# TVDoctor Report
+  return `# UIProof Report
 
 Target name (untrusted observed data):
 

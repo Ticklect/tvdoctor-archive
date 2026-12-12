@@ -40,7 +40,7 @@ body:
     id: outcome
     attributes:
       label: Desired observable outcome
-      description: Describe what TVDoctor should observe or produce, not only the implementation shape.
+      description: Describe what UIProof should observe or produce, not only the implementation shape.
     validations:
       required: true
 

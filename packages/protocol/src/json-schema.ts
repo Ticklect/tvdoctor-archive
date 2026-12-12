@@ -67,7 +67,7 @@ const transitionSchema = {
 export const TVDOCTOR_ARTIFACT_DESCRIPTOR_JSON_SCHEMA = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "https://tvdoctor.dev/schemas/artifact/v1.json",
-  title: "TVDoctor artifact descriptor",
+  title: "UIProof artifact descriptor",
   $comment: "Runtime parsing is authoritative for semantic and cross-record validation.",
   oneOf: [
     {
@@ -110,7 +110,7 @@ export const TVDOCTOR_ARTIFACT_DESCRIPTOR_JSON_SCHEMA = {
 export const TVDOCTOR_REPLAY_V1_JSON_SCHEMA = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "https://tvdoctor.dev/schemas/replay/v1.json",
-  title: "TVDoctor portable replay v1",
+  title: "UIProof portable replay v1",
   $comment: "Runtime parsing additionally verifies that the assertion action matches the final replay step.",
   type: "object",
   additionalProperties: false,
@@ -242,7 +242,7 @@ const issueSchema = {
 export const TVDOCTOR_REPORT_V1_JSON_SCHEMA = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "https://tvdoctor.dev/schemas/report/v1.json",
-  title: "TVDoctor canonical report v1",
+  title: "UIProof canonical report v1",
   $comment: "Runtime parsing is required to enforce replay-to-issue integrity, uniqueness, timestamps, and other semantic invariants.",
   type: "object",
   additionalProperties: false,

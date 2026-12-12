@@ -1,11 +1,11 @@
 # Samsung Tizen TV qualification boundary
 
-TVDoctor does not currently ship a Samsung Tizen TV driver.
+UIProof does not currently ship a Samsung Tizen TV driver.
 
 Samsung's current Smart TV application-testing documentation explicitly states
 that automated testing is not supported on Samsung TVs and that the older legacy
 automatic-testing tools are no longer supported. That makes a production driver
-materially different from the Roku case: TVDoctor does not have a current
+materially different from the Roku case: UIProof does not have a current
 first-party remote/focus automation contract that it can safely wrap and call a
 supported product surface.
 
@@ -26,7 +26,7 @@ or official runtime:
    on a redistributable fixture and a named real device/firmware version.
 
 Tizen Studio/Web Inspector debugging can help investigate an app, but debugging
-access alone is not treated as a stable TVDoctor automation API. Private or
+access alone is not treated as a stable UIProof automation API. Private or
 unsupported remote-control tricks are not a basis for a public compatibility
 claim.
 

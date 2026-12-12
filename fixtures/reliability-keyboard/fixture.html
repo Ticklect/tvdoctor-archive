@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>UIProof controlled keyboard reliability fixture</title>
+</head>
+<body>
+  <script>
+    // The path selects a read-only, controlled keyboard scenario.
+    const [, kind, behavior] = location.pathname.split("/");
+    const broken = behavior === "broken";
+    if (kind === "modal") {
+      document.body.innerHTML = '<button id="before">Before</button>' +
+        '<section role="dialog" aria-modal="true" aria-label="Controlled modal">' +
+        '<button id="inside">Inside modal</button></section>' +
+        '<button id="after">After</button>';
+      if (!broken && behavior !== "closed") {
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Tab") {
+            event.preventDefault();
+            document.querySelector("#inside").focus();
+          }
+        });
+      }
+      if (behavior === "closed") {
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Tab") document.querySelector('[role="dialog"]').remove();
+        });
+      }
+      document.querySelector("#inside").focus();
+    } else if (kind === "trap") {
+      document.body.innerHTML = '<button id="stuck">Stuck</button><button id="reachable">Reachable</button>';
+      if (broken) {
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Tab") {
+            event.preventDefault();
+            document.querySelector("#stuck").focus();
+          }
+        });
+      }
+      document.querySelector("#stuck").focus();
+    } else if (kind === "escape") {
+      document.body.innerHTML = '<button id="opener">Open</button>' +
+        '<section role="dialog" aria-modal="true" aria-label="Dismissible modal">' +
+        '<button id="inside">Close</button></section><button id="other">Other</button>';
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          document.querySelector('[role="dialog"]').remove();
+          if (!broken) document.querySelector("#opener").focus();
+        }
+      });
+      document.querySelector("#inside").focus();
+    } else if (kind === "unvisited") {
+      document.body.innerHTML = '<button id="first">First</button>' +
+        '<button id="unvisited">Visible unvisited</button><button id="last">Last</button>';
+      if (broken) {
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Tab" && document.activeElement.id === "first") {
+            event.preventDefault();
+            document.querySelector("#last").focus();
+          }
+        });
+      }
+      document.querySelector("#first").focus();
+    } else {
+      document.body.textContent = "Unknown fixture";
+    }
+  </script>
+</body>
+</html>

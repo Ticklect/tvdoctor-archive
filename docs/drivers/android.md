@@ -6,16 +6,16 @@ Amazon device metadata is observed, but Fire TV remains **unvalidated** until a
 named physical-device proof is recorded. The normal product entry point remains:
 
 ```powershell
-tvdoctor start
+uiproof start
 ```
 
-Choose **Android TV app - Experimental**, select a local APK, and TVDoctor
+Choose **Android TV app - Experimental**, select a local APK, and UIProof
 handles device discovery, observer deployment, APK installation, launch,
 exploration, evidence, and cleanup.
 
 ## Requirements and support boundary
 
-- Node.js and npm versions supported by the TVDoctor package;
+- Node.js and npm versions supported by the UIProof package;
 - Android SDK platform-tools (`adb`) and build-tools (`aapt` or `aapt2`);
 - one authorized Android TV emulator/device, or an explicitly selected serial;
 - Android API 23 or newer;
@@ -33,18 +33,19 @@ bounded scans.
 
 ## TVDoctor Observer setup
 
-TVDoctor installs `org.tvdoctor.observer`, a small TVDoctor-owned APK. It does
-not modify or instrument the APK under test. On first use, the observer opens a
-device-local setup screen explaining why accessibility access is required.
+UIProof installs `org.tvdoctor.observer`, a small UIProof-owned APK. It does
+not modify or instrument the APK under test. On first use, the CLI reports
+`SETUP-BLOCKED` if accessibility access is missing. No navigation results are
+available until the Observer can read the app's focus state.
 
 Enable **TVDoctor Observer** in Android accessibility settings, then rerun the
-scan. TVDoctor checks the setting and fails closed if it is unavailable; it does
+scan. UIProof checks the setting and fails closed if it is unavailable; it does
 not silently grant accessibility access or report a successful test without UI
 observation.
 
-When access is already enabled, the token-provisioning activity verifies the
-canonical enabled-service component, stores the per-run token, and immediately
-closes. It does not leave the first-use warning in front of the app under test.
+Run `uiproof doctor` to check that Android accessibility is enabled and the
+TVDoctor Observer service is selected. A different service in the same package
+does not count.
 
 To open the correct device settings page from a host terminal:
 
@@ -54,24 +55,24 @@ adb -s SERIAL shell settings get secure enabled_accessibility_services
 ```
 
 Use the TV remote to enable **TVDoctor Observer**. The second command is a
-read-only verification aid; TVDoctor does not use privileged `settings put`
+read-only verification aid; UIProof does not use privileged `settings put`
 commands to bypass user consent.
 
 The observer uses Android's `AccessibilityService`, `AccessibilityEvent`, and
 `AccessibilityNodeInfo` APIs because they provide the supported cross-app focus,
-window, visible-control, and content-change data needed by TVDoctor. Android
+window, visible-control, and content-change data needed by UIProof. Android
 does not give an ordinary accessibility service permission to synthesize
-arbitrary DPAD keys into another app, so TVDoctor deliberately retains the fast
+arbitrary DPAD keys into another app, so UIProof deliberately retains the fast
 ADB `input keyevent` primitive for input. ADB is not used to dump UIAutomator
 hierarchies during normal exploration.
 
 Automatic exploration is state-aware rather than a fixed key list. Directional
 navigation remains bounded, while `BACK` is suppressed on the prepared root
-screen so TVDoctor does not automatically exit the app to the launcher. `BACK`
+screen so UIProof does not automatically exit the app to the launcher. `BACK`
 can still be exercised on deeper target-owned screens. `SELECT` is
-gated per state: TVDoctor suppresses it when the observed control is risky,
+gated per state: UIProof suppresses it when the observed control is risky,
 persistent, or too ambiguous to activate safely. `HOME` is never sent by
-automatic Android exploration, so TVDoctor does not intentionally leave the
+automatic Android exploration, so UIProof does not intentionally leave the
 target app for the launcher and relaunch it as part of coverage. Media controls (`PLAY_PAUSE`, `PLAY`, `PAUSE`, `STOP`, `NEXT`,
 `PREVIOUS`, `REWIND`, and `FAST_FORWARD`) may be explored automatically only
 when target-owned media-session or player evidence supports them. `TAB` is never
@@ -81,7 +82,7 @@ explicit startup/replay sequences when the caller supplies them.
 When accessibility semantics are sparse, the policy can use target-bound
 screenshot fingerprint evidence to decide whether an action is safely
 observable. Blank or unavailable screenshot evidence does not count as proof of
-a safe state: TVDoctor fails closed, leaves the affected safe coverage
+a safe state: UIProof fails closed, leaves the affected safe coverage
 incomplete, and reports the run as partial rather than guessing through it.
 
 To remove the observer:
@@ -95,7 +96,7 @@ accessibility entry until the settings screen refreshes.
 
 ## How actions settle
 
-For each action TVDoctor:
+For each action UIProof:
 
 1. arms a uniquely identified observer action;
 2. sends one structured ADB key event synchronously after the target window
@@ -123,7 +124,7 @@ bounded relaunch retry handles TV launchers that briefly reclaim focus.
 
 Android exploration uses the core's `verified-local` restoration mode because a
 full app relaunch is expensive. If the current canonical state exactly matches
-the next source state, TVDoctor can continue without relaunching. Otherwise it
+the next source state, UIProof can continue without relaunching. Otherwise it
 may use the shortest path made only of previously verified exact-state edges and
 revalidates every checkpoint. A mismatch immediately discards that local route
 and falls back once to the normal root relaunch and exact replay. Android also
@@ -138,12 +139,12 @@ instead of force-stopping and relaunching the app after harmless DPAD no-ops.
 The already prepared post-launch root snapshot is used directly as exploration's
 initial root, avoiding a redundant launch-reset cycle before the first action.
 If a later queued Android state cannot be recovered through a previously verified
-local path, TVDoctor leaves that branch incomplete instead of force-stopping and
+local path, UIProof leaves that branch incomplete instead of force-stopping and
 relaunching the target app from the launcher.
 
 ## Transport and security
 
-The observer binds TCP only to device loopback on port 38337. TVDoctor creates
+The observer binds TCP only to device loopback on port 38337. UIProof creates
 an ephemeral local ADB forward, opens one persistent socket, and removes the
 forward during cleanup. The protocol uses a four-byte big-endian length prefix,
 bounded UTF-8 JSON frames, protocol version 2, unique request identities, and a
@@ -169,7 +170,7 @@ sensitive. Review evidence before retaining or sharing it; this is not a guarant
 that all credentials are absent.
 
 Log capture requires a proven target PID and a device-clock launch boundary.
-TVDoctor requests PID-filtered logcat output and checks the scope again before
+UIProof requests PID-filtered logcat output and checks the scope again before
 returning it. Missing or changed PIDs, unavailable timestamps, and failed logcat
 reads yield no log entries.
 
@@ -178,7 +179,7 @@ reads yield no log entries.
 Use the existing `test` command with an explicit APK and device:
 
 ```powershell
-tvdoctor test --apk D:\apps\example.apk --device emulator-5554 --mode quick
+uiproof test --apk D:\apps\example.apk --device emulator-5554 --mode quick
 ```
 
 Optional flags are `--adb PATH`, `--output PATH`, and `--mode deep`. This path
@@ -200,7 +201,7 @@ not complete safe Android coverage; incomplete safe coverage forces a partial
 result. Replay an Android finding with the original APK and an explicit device:
 
 ```powershell
-tvdoctor replay ISSUE_ID --report Tests\run\report.json `
+uiproof replay ISSUE_ID --report Tests\run\report.json `
   --apk D:\apps\example.apk --device emulator-5554
 ```
 
@@ -245,7 +246,7 @@ service process alive for the next run.
   the physical proof gate;
 - accessibility trees reflect what the tested app exposes to Android;
 - protected/secure surfaces may block screenshots or accessibility content;
-- TVDoctor records transitions out of the tested package but does not expand
+- UIProof records transitions out of the tested package but does not expand
   the Android launcher or unrelated system UI during normal exploration;
 - HOME and TAB are never automatic; media keys require target-owned
   media/player evidence;

@@ -11,6 +11,7 @@ import {
   computeSnapshotFingerprint,
   type ComputedSnapshotFingerprint,
 } from "./fingerprint.js";
+import { HASH32_FIRST_SEED, HASH32_SECOND_SEED, hash32Step } from "./hash32.js";
 
 export const MAX_RESTORATION_DIAGNOSTICS = 64;
 export const MAX_RESTORATION_HISTORY = 16;
@@ -54,23 +55,80 @@ export interface PendingRestorationDiagnostic {
   readonly rejectionReason?: RestorationRejectionReason;
 }
 
-function hash32(value: string, seed: number): string {
-  let hash = seed >>> 0;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
+/**
+ * Streaming equivalent of hashing tokens.join("\u001e") with both hash32 seeds:
+ * same character sequence (including separators) through both hash32 seeds
+ * without materialising the joined string or the token list.
+ */
+interface TokenHashAccumulator {
+  first: number;
+  second: number;
+  length: number;
+  count: number;
 }
 
-function compactHash(prefix: string, value: string): string {
-  return `${prefix}-${hash32(value, 0x811c9dc5)}${hash32(value, 0x9e3779b9)}-${String(value.length)}`;
+function createTokenHashAccumulator(): TokenHashAccumulator {
+  return { first: HASH32_FIRST_SEED, second: HASH32_SECOND_SEED, length: 0, count: 0 };
+}
+
+function feedTokenHash(accumulator: TokenHashAccumulator, token: string): void {
+  let { first, second } = accumulator;
+  if (accumulator.count > 0) {
+    first = hash32Step(first, 0x1e);
+    second = hash32Step(second, 0x1e);
+    accumulator.length += 1;
+  }
+  for (let index = 0; index < token.length; index += 1) {
+    const code = token.charCodeAt(index);
+    first = hash32Step(first, code);
+    second = hash32Step(second, code);
+  }
+  accumulator.first = first;
+  accumulator.second = second;
+  accumulator.length += token.length;
+  accumulator.count += 1;
+}
+
+function finishTokenHash(prefix: string, accumulator: TokenHashAccumulator): string {
+  return `${prefix}-${accumulator.first.toString(16).padStart(8, "0")}${accumulator.second.toString(16).padStart(8, "0")}-${String(accumulator.length)}`;
+}
+
+/** The JavaScript \s character class, as UTF-16 code units (all members are BMP). */
+function isDiagnosticSpace(code: number): boolean {
+  return (code >= 0x09 && code <= 0x0d)
+    || code === 0x20 || code === 0xa0 || code === 0x1680
+    || (code >= 0x2000 && code <= 0x200a)
+    || code === 0x2028 || code === 0x2029 || code === 0x202f
+    || code === 0x205f || code === 0x3000 || code === 0xfeff;
+}
+
+/**
+ * Single-pass equivalent of value.replace(/\s+/gu, " ").trim().slice(0, 128):
+ * collapses whitespace runs to one space, drops leading/trailing runs, and
+ * truncates at 128 code units (a collapsed space at the boundary is kept
+ * only when a non-space follows it, matching the original pipeline).
+ */
+function diagnosticTokenField(value: string): string {
+  let result = "";
+  let pendingSpace = false;
+  for (let index = 0; index < value.length; index += 1) {
+    if (isDiagnosticSpace(value.charCodeAt(index))) {
+      if (result.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      if (result.length >= 128) break;
+      result += " ";
+      pendingSpace = false;
+    }
+    if (result.length >= 128) break;
+    result += value[index];
+  }
+  return result;
 }
 
 function nodeToken(node: UiNodeSnapshot): string {
-  return [node.stableId ?? "", node.role ?? "", node.name ?? ""]
-    .map((value) => value.replace(/\s+/gu, " ").trim().slice(0, 128))
-    .join("|");
+  return `${diagnosticTokenField(node.stableId ?? "")}|${diagnosticTokenField(node.role ?? "")}|${diagnosticTokenField(node.name ?? "")}`;
 }
 
 function treeDiagnostics(snapshot: StateSnapshot): {
@@ -88,22 +146,26 @@ function treeDiagnostics(snapshot: StateSnapshot): {
     ? snapshot.focusedElement.value?.stableId
     : undefined;
   const stableIdentifiers = new Set<string>();
-  const visibleTokens: string[] = [];
-  const actionableTokens: string[] = [];
-  const navigationTokens: string[] = [];
+  const visibleHash = createTokenHashAccumulator();
+  const actionableHash = createTokenHashAccumulator();
+  const navigationHash = createTokenHashAccumulator();
   let focusedPath: readonly string[] | undefined;
   let visibleNodeCount = 0;
   let actionableNodeCount = 0;
   let visited = 0;
+  // Mutable DFS ancestry stack; the capped path is its last
+  // MAX_FOCUS_PATH_DEPTH entries, exactly as the previous slice(-depth) copy.
+  const ancestry: string[] = [];
 
-  const visit = (node: UiNodeSnapshot, ancestry: readonly string[]): void => {
+  const visit = (node: UiNodeSnapshot): void => {
     if (visited >= MAX_DIAGNOSTIC_TREE_NODES) return;
     visited += 1;
     if (node.visible === false) return;
     visibleNodeCount += 1;
     const token = nodeToken(node);
-    const nextPath = [...ancestry, token].slice(-MAX_FOCUS_PATH_DEPTH);
-    visibleTokens.push(`${String(nextPath.length)}:${token}`);
+    ancestry.push(token);
+    const cappedDepth = Math.min(ancestry.length, MAX_FOCUS_PATH_DEPTH);
+    feedTokenHash(visibleHash, `${String(cappedDepth)}:${token}`);
     if (node.stableId !== null && stableIdentifiers.size < MAX_STABLE_IDENTIFIERS) {
       stableIdentifiers.add(node.stableId.slice(0, 256));
     }
@@ -111,25 +173,26 @@ function treeDiagnostics(snapshot: StateSnapshot): {
     const actionable = node.enabled !== false && (node.focusable === true || androidClickable);
     if (actionable) {
       actionableNodeCount += 1;
-      const actionToken = `${nextPath.join(">")}\u001fenabled`;
-      actionableTokens.push(actionToken);
-      navigationTokens.push(`${String(nextPath.length)}:${actionToken}`);
+      const actionToken = `${ancestry.slice(-MAX_FOCUS_PATH_DEPTH).join(">")}\u001fenabled`;
+      feedTokenHash(actionableHash, actionToken);
+      feedTokenHash(navigationHash, `${String(cappedDepth)}:${actionToken}`);
     }
     if (focusedPath === undefined
       && (node.focused === true || (targetStableId !== undefined && node.stableId === targetStableId))) {
-      focusedPath = nextPath;
+      focusedPath = ancestry.slice(-MAX_FOCUS_PATH_DEPTH);
     }
-    for (const child of node.children) visit(child, nextPath);
+    for (const child of node.children) visit(child);
+    ancestry.pop();
   };
-  for (const root of snapshot.uiTree.value) visit(root, []);
+  for (const root of snapshot.uiTree.value) visit(root);
 
   return {
     ...(targetStableId === undefined ? {} : { focusedStableId: targetStableId.slice(0, 256) }),
     ...(focusedPath === undefined ? {} : { focusedPath }),
     stableIdentifiers: [...stableIdentifiers].sort(),
-    visibleStructureFingerprint: compactHash("visible", visibleTokens.join("\u001e")),
-    actionableNodeFingerprint: compactHash("actionable", actionableTokens.join("\u001e")),
-    navigationStructureFingerprint: compactHash("navigation", navigationTokens.join("\u001e")),
+    visibleStructureFingerprint: finishTokenHash("visible", visibleHash),
+    actionableNodeFingerprint: finishTokenHash("actionable", actionableHash),
+    navigationStructureFingerprint: finishTokenHash("navigation", navigationHash),
     visibleNodeCount,
     actionableNodeCount,
   };

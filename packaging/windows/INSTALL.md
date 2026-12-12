@@ -1,4 +1,23 @@
-# Published TVDoctor v0.1.0 for Windows
+# UIProof for Windows
+
+## Current source builds
+
+For a ZIP built from this checkout, extract the archive, then run these
+commands in PowerShell from the extracted folder.
+
+```powershell
+.\install.ps1 -SetupChromium
+uiproof doctor
+uiproof start
+```
+
+The installer creates `uiproof.cmd` in the npm global command directory.
+Run `.\uninstall.ps1` from the same extracted bundle to remove it.
+The older TVDoctor release has a separate launcher and installation folder.
+
+## Legacy Windows download
+
+### Published TVDoctor v0.1.0 for Windows
 
 This guide describes the **published v0.1.0 Windows ZIP**. The development
 checkout contains newer commands and a broader runtime matrix that are not
@@ -6,7 +25,7 @@ included in that downloadable ZIP. The bundle installs without an npm account
 and keeps its packages under `%LOCALAPPDATA%\TVDoctor\0.1.0`. It does not
 install Playwright globally.
 
-## Requirements
+### Requirements
 
 - Windows 10 or 11
 - **Node.js 24** (the published installer rejects Node 22)
@@ -14,10 +33,10 @@ install Playwright globally.
 - Internet access for the first-time Chromium download performed by
   `tvdoctor setup` (or the `-SetupChromium` installer option)
 
-## Install
+### Install
 
 Download `TVDoctor-v0.1.0-windows.zip` from the
-[published release](https://github.com/Ticklect/tvdoctor/releases/tag/v0.1.0),
+[published release](https://github.com/Ticklect/UIProof/releases/tag/v0.1.0),
 extract it, then run in PowerShell from the extracted directory:
 
 ```powershell
@@ -48,7 +67,7 @@ The published installer checks that the CLI returns a version but does not run
 the shell cannot find `tvdoctor`, run the full launcher path printed during
 installation or add npm's global command directory to `PATH`.
 
-## Use
+### Use
 
 For a non-interactive first scan of a running TV web app, use the **published**
 `test` command, selecting the navigation pack and quick mode explicitly:
@@ -67,7 +86,7 @@ is controlled seeded evidence, not a production-app accuracy measurement.
 Android TV support is Experimental and is backed by Android TV API 36 emulator
 evidence. This release does not claim broad physical-device or vendor support.
 
-## Uninstall
+### Uninstall
 
 ```powershell
 .\uninstall.ps1
@@ -84,7 +103,7 @@ until after uninstalling this published release.
 Playwright browser downloads are stored separately from the npm packages and
 are not deleted automatically by the uninstaller.
 
-## Integrity
+### Integrity
 
 `CHECKSUMS-SHA256.txt` contains SHA-256 hashes for every file shipped inside
 the bundle. The GitHub Release also publishes a SHA-256 file for the ZIP itself.

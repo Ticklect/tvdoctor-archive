@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Connect TVDoctor to a coding agent
-    url: https://github.com/Ticklect/tvdoctor#connect-your-coding-agent
+  - name: Connect UIProof to a coding agent
+    url: https://github.com/Ticklect/UIProof#connect-your-coding-agent
     about: Find MCP setup, the repair workflow, and current support limits.
   - name: Private security reporting
-    url: https://github.com/Ticklect/tvdoctor/blob/main/SECURITY.md
+    url: https://github.com/Ticklect/UIProof/blob/main/SECURITY.md
     about: Do not disclose vulnerabilities or sensitive report evidence in a public issue; follow the private reporting guidance.

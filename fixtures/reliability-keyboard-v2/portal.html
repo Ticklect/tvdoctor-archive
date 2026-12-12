@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Independent docs portal · keyboard reliability</title>
+  <style>
+    body { font: 16px system-ui; padding: 24px; }
+    [role="dialog"] { padding: 16px; border: 2px solid #667; width: 320px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Documentation portal</h1>
+    <section role="dialog" aria-modal="true" aria-label="Open help panel" id="help-panel">
+      <button id="inside">Help topic</button>
+    </section>
+    <button id="outside">Documentation index</button>
+    <section role="dialog" aria-modal="true" aria-label="Hidden template" class="hidden" id="decoy">
+      <button>Hidden template action</button>
+    </section>
+  </main>
+  <script>
+    const flavor = location.pathname.split("/").at(-1);
+    if (flavor === "deceptive-dialog") {
+      const decoy = document.querySelector("#decoy");
+      decoy.classList.remove("hidden");
+      decoy.setAttribute("aria-hidden", "true");
+    } else if (flavor !== "hidden-decoy") {
+      document.querySelector("#decoy").remove();
+    }
+    if (flavor === "native-nonmodal") {
+      const previous = document.querySelector("#help-panel");
+      const replacement = document.createElement("dialog");
+      replacement.open = true; // NOT showModal(): this is non-modal native <dialog>.
+      replacement.innerHTML = '<button id="inside">Help topic</button>';
+      previous.replaceWith(replacement);
+    }
+    if (flavor === "unsafe-arrow") {
+      const editable = document.createElement("input");
+      editable.type = "number";
+      editable.id = "editable-count";
+      editable.value = "1";
+      document.querySelector("#inside").before(editable);
+    }
+    const inside = document.querySelector("#inside");
+    const outside = document.querySelector("#outside");
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      event.preventDefault();
+      if (flavor === "broken-delay") {
+        // The old poll-based generated regression returns a false PASS before this fires.
+        setTimeout(() => outside.focus(), 120);
+      } else if (flavor === "replaced-modal") {
+        setTimeout(() => {
+          const replacement = document.querySelector("#help-panel").cloneNode(true);
+          document.querySelector("#help-panel").replaceWith(replacement);
+          replacement.querySelector("button").focus();
+        }, 120);
+      } else {
+        // Correct: keyboard focus never escapes the original dialog.
+        setTimeout(() => inside.focus(), 120);
+      }
+    });
+    (document.querySelector("#editable-count") ?? inside).focus();
+  </script>
+</body>
+</html>

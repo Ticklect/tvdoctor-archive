@@ -348,12 +348,8 @@ describe("exploration mode resource envelopes", () => {
     expect(standard.statistics.compressedStates).toBe(0);
     expect(quick.statistics.deferredStates).toBeGreaterThan(0);
     expect(standard.statistics.deferredStates).toBeGreaterThan(0);
-    // Compression may exhaust the runnable queue while distinct controls are
-    // deferred. Consumers must check deferredStates, not queue exhaustion alone.
-    expect(quick.termination.reason).toBe("queue-exhausted");
-    expect(standard.termination.reason).toBe("queue-exhausted");
-    expect(quick.termination.complete && quick.statistics.deferredStates === 0).toBe(false);
-    expect(standard.termination.complete && standard.statistics.deferredStates === 0).toBe(false);
+    expect(quick.termination).toMatchObject({ reason: "repetition-deferred", complete: false });
+    expect(standard.termination).toMatchObject({ reason: "repetition-deferred", complete: false });
     expect(quick.statistics.focusStates).toBe(1);
     expect(standard.statistics.focusStates).toBe(2);
     expect(deep.statistics.compressedStates).toBe(0);

@@ -40,9 +40,9 @@ function firstReproducibleFinding(report: TVDoctorReportV1): TVDoctorIssue | und
 
 export function renderDeveloperHandoff(report: TVDoctorReportV1): string {
   // The historical TV/remote report flow remains unchanged. This is shown
-  // only for the keyboard scanner behind the public 'tvdoctor check' workflow.
+  // only for the keyboard scanner behind the public 'uiproof check' workflow.
   if (report.target.platform !== "web" || report.target.environment["inputMode"] !== "keyboard") return "";
-  const offline = code("tvdoctor findings --report report.json");
+  const offline = code("uiproof findings --report report.json");
   const introduction = '<p class="meta">Commands run locally from the folder containing report.html and report.json. Review the target and authorise browser navigation before replay or verification.</p>';
   const coverage = '<p class="meta">A completed bounded scan is not a guarantee that the entire website, every journey, or every viewport is bug-free.</p>';
   if (report.run.status !== "completed"
@@ -52,7 +52,7 @@ export function renderDeveloperHandoff(report: TVDoctorReportV1): string {
       <h2>Next steps: finish the audit</h2>
       <p><strong>INCONCLUSIVE.</strong> The scan did not complete all recorded checks. Findings may be useful leads, but missing findings are not proof of a fix or a pass.</p>
       <ol><li>Inspect the recorded evidence and incomplete coverage.${offline}</li>
-      <li>Resolve blockers or increase bounded scanning budgets, then run <code>tvdoctor check</code> again against the authorised target.</li></ol>
+      <li>Resolve blockers or increase bounded scanning budgets, then run <code>uiproof check</code> again against the authorised target.</li></ol>
       ${introduction}
     </section>`;
   }
@@ -74,14 +74,14 @@ export function renderDeveloperHandoff(report: TVDoctorReportV1): string {
   const target = originalUrlOption(report);
   const journey = journeyOption(report);
   const commandTail = ` --report report.json${target}${journey}`;
-  const replay = code(`tvdoctor replay ${first.id}${commandTail}`);
+  const replay = code(`uiproof replay ${first.id}${commandTail}`);
   const canVerify = first.pack === "navigation"
     && INDEPENDENTLY_VERIFIABLE_KEYBOARD_RULES.has(first.rule);
   const verify = canVerify
-    ? code(`tvdoctor verify-fix ${first.id} --report report.json --authorized${target}${journey}`)
+    ? code(`uiproof verify-fix ${first.id} --report report.json --authorized${target}${journey}`)
     : "";
   const compare = canVerify
-    ? code(`tvdoctor verify-fix ${first.id} --report report.json --authorized${target}${journey} --scan-output "REPLACE_WITH_NEW_DIRECTORY" --compare`)
+    ? code(`uiproof verify-fix ${first.id} --report report.json --authorized${target}${journey} --scan-output "REPLACE_WITH_NEW_DIRECTORY" --compare`)
     : "";
   const optionsWarning = `${target.length === 0 ? "" : '<p class="meta">The original URL was redacted. Replace the URL placeholder with the exact original authorised target; do not paste credentials into the report.</p>'}
     ${journey.length === 0 ? "" : '<p class="meta">This audit used a custom journey. Supply the exact original journey JSON and its environment variables. No secret values are stored in this handoff.</p>'}`;

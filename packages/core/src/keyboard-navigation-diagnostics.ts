@@ -499,6 +499,23 @@ export function diagnoseKeyboardNavigation(result: ExplorationResult): Navigatio
   // never "unreachable" findings. Dynamic content and deliberate tab order
   // still require human review.
   if (frontierCoverageComplete(result) && result.actionOrder.includes("TAB")) {
+    // A control visited on any screen identity at the same location counts
+    // as visited: overlay or delayed-content screen variants split one
+    // physical control across identities, and per-screen credit alone
+    // reports it as never focused. Credit is location-scoped so a reused
+    // stable ID on a different route never suppresses a finding there.
+    const controlVisitKey = (location: string, stableId: string, role: string | null | undefined, name: string | null | undefined): string =>
+      `${location}\u001f${stableId}\u001f${role ?? ""}\u001f${name ?? ""}`;
+    const visitedLocationOf = (snapshot: StateSnapshot): string | null =>
+      snapshot.location.status === "available" ? snapshot.location.value : null;
+    const globallyVisitedControls = new Set<string>();
+    for (const state of result.graph.focus.states) {
+      const focused = focusedTarget(state.representativeSnapshot);
+      const location = visitedLocationOf(state.representativeSnapshot);
+      if (focused?.stableId && location !== null) {
+        globallyVisitedControls.add(controlVisitKey(location, focused.stableId, focused.role, focused.name));
+      }
+    }
     for (const screen of result.graph.screens.states) {
       const root = screen.representativeSnapshot;
       if (root.uiTree.status !== "available" || treeCoverage(root) !== "complete") continue;
@@ -507,30 +524,53 @@ export function diagnoseKeyboardNavigation(result: ExplorationResult): Navigatio
         const id = focusedTarget(state.representativeSnapshot)?.stableId;
         return id === undefined ? [] : [id];
       }));
+      const rootLocation = visitedLocationOf(root);
       const candidates = activeNodes(root).filter(({ node }) =>
         node.stableId !== null && node.visible === true
         && node.focusable === true && node.enabled === true
         && (node.role === "button" || node.role === "link")
-        && !observedIds.has(node.stableId));
-      // A representative snapshot alone may contain a transient control
-      // removed on the very next focus state. Never call that unreachable.
-      const stableCandidate = (id: string): boolean => states.length > 0 && states.every((state) => {
-        if (state.representativeSnapshot.uiTree.status !== "available") return false;
-        if (treeCoverage(state.representativeSnapshot) !== "complete") return false;
-        const matching = activeNodes(state.representativeSnapshot).filter(({ node }) =>
-          node.stableId === id && node.visible === true
-          && node.enabled === true && node.focusable === true);
-        return matching.length === 1;
-      });
-      const identities = candidates.map(({ node }) => node.stableId);
+        && !observedIds.has(node.stableId)
+        && !(rootLocation !== null
+          && globallyVisitedControls.has(controlVisitKey(rootLocation, node.stableId, node.role, node.name ?? node.text))));
+      const rootCounts = new Map<string | null, number>();
+      for (const { node } of candidates) {
+        rootCounts.set(node.stableId, (rootCounts.get(node.stableId) ?? 0) + 1);
+      }
+      const shortlisted = candidates.slice(0, 32);
+      const stableIds = new Set<string>();
+      for (const { node } of shortlisted) {
+        if (node.stableId !== null && rootCounts.get(node.stableId) === 1) {
+          stableIds.add(node.stableId);
+        }
+      }
+      if (states.length === 0) continue;
+      // A candidate must remain unambiguous in every complete observation.
+      // Validate each state once for all candidates still in contention.
+      for (const { representativeSnapshot: snapshot } of states) {
+        if (stableIds.size === 0) break;
+        if (snapshot.uiTree.status !== "available" || treeCoverage(snapshot) !== "complete") {
+          stableIds.clear();
+          break;
+        }
+        const counts = new Map<string, number>();
+        for (const { node } of activeNodes(snapshot)) {
+          if (node.stableId !== null && stableIds.has(node.stableId)
+            && node.visible === true && node.enabled === true && node.focusable === true) {
+            counts.set(node.stableId, (counts.get(node.stableId) ?? 0) + 1);
+          }
+        }
+        for (const id of stableIds) {
+          if (counts.get(id) !== 1) stableIds.delete(id);
+        }
+      }
+      if (stableIds.size === 0) continue;
+      const witness = result.graph.actions.find((attempt) => attempt.fromScreenStateId === screen.id
+        && attempt.key === "TAB");
       // Duplicate IDs make target matching ambiguous; do not report them.
-      for (const { node } of candidates.slice(0, 32)) {
-        if (identities.filter((id) => id === node.stableId).length !== 1) continue;
-        if (node.stableId === null || !stableCandidate(node.stableId)) continue;
+      for (const { node } of shortlisted) {
+        if (node.stableId === null || !stableIds.has(node.stableId)) continue;
         const metadata = metadataForNode(node);
         const classification = "heuristic" as const;
-        const witness = result.graph.actions.find((attempt) => attempt.fromScreenStateId === screen.id
-          && attempt.key === "TAB");
         const path = witness?.actionSequence ?? screen.discoveredBy;
         add({
           classification,

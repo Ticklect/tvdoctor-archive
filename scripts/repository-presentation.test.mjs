@@ -32,8 +32,8 @@ function extractJobSummaryGraphScript(action) {
 }
 
 function extractRunTvDoctorStep(action) {
-  const match = action.match(/ {4}- name: Run TVDoctor\r?\n[\s\S]*?(?=\r?\n {4}- name: Add job summary)/u);
-  assert.ok(match, 'action should contain a Run TVDoctor step');
+  const match = action.match(/ {4}- name: Run UIProof\r?\n[\s\S]*?(?=\r?\n {4}- name: Add job summary)/u);
+  assert.ok(match, 'action should contain a Run UIProof step');
   return match[0];
 }
 
@@ -62,7 +62,7 @@ function runActionCommentExecution({
   actionPath,
 }) {
   const repositoryRoot = path.resolve(import.meta.dirname, '..');
-  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replace(/\r\n/gu, '\n');
+  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replaceAll('\r\n', '\n');
   const workspace = mkdtempSync(path.join(tmpdir(), 'tvdoctor-action-comment-'));
   try {
     const reportDirectory = path.join(workspace, 'tvdoctor-report');
@@ -166,7 +166,7 @@ function runActionCommentScenario(options) {
 
 function runJobSummaryGraphScenario(navigationGraph) {
   const repositoryRoot = path.resolve(import.meta.dirname, '..');
-  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replace(/\r\n/gu, '\n');
+  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replaceAll('\r\n', '\n');
   const workspace = mkdtempSync(path.join(tmpdir(), 'tvdoctor-job-summary-'));
   try {
     const reportDirectory = path.join(workspace, 'tvdoctor-report');
@@ -272,9 +272,9 @@ test('links the MCP-first landing page to the navigation CLI reference', () => {
   const cliReadme = readFileSync(path.join(repositoryRoot, 'packages/cli/README.md'), 'utf8');
   assert.match(readme, /\[CLI command reference\]\(packages\/cli\/README\.md\)/u);
   assert.match(readme, /VERIFIED.*REVIEW.*UNTESTED/su);
-  assert.match(cliReadme, /npx tvdoctor scan/u);
-  assert.match(readme, /npm run tvdoctor -- scan http:\/\/127\.0\.0\.1:5173/u);
-  assert.match(cliReadme, /npm run tvdoctor -- scan http:\/\/127\.0\.0\.1:3000/u);
+  assert.match(cliReadme, /npx uiproof scan/u);
+  assert.match(readme, /npm run uiproof -- scan http:\/\/127\.0\.0\.1:5173/u);
+  assert.match(cliReadme, /npm run uiproof -- scan http:\/\/127\.0\.0\.1:3000/u);
   assert.match(cliReadme, /default is\s+`navigation`/u);
   assert.doesNotMatch(cliReadme, /the default is `all`/iu);
 });
@@ -286,11 +286,11 @@ test('root quick path does not give source users an installed-only tvdoctor comm
 
   assert.doesNotMatch(
     readme,
-    /After installing the Windows bundle or building from source,[\s\S]{0,240}`?tvdoctor scan/u,
+    /After installing the Windows bundle or building from source,[\s\S]{0,240}`?uiproof scan/u,
   );
-  assert.match(readme, /source checkout[\s\S]{0,240}npm run tvdoctor -- scan/iu);
-  assert.doesNotMatch(readme, /^\s*tvdoctor (?:scan|ui)\b/mu);
-  assert.match(cliReadme, /source checkout[\s\S]{0,900}later CLI examples[\s\S]{0,120}`npm run tvdoctor --`/iu);
+  assert.match(readme, /source checkout[\s\S]{0,240}npm run uiproof -- scan/iu);
+  assert.doesNotMatch(readme, /^\s*(?:tvdoctor|uiproof) (?:scan|ui)\b/mu);
+  assert.match(cliReadme, /source checkout[\s\S]{0,900}later CLI examples[\s\S]{0,120}`npm run uiproof --`/iu);
 });
 
 test('source-checkout advanced examples use the workspace script', () => {
@@ -299,7 +299,7 @@ test('source-checkout advanced examples use the workspace script', () => {
 
   assert.match(
     cliReadme,
-    /From a source checkout, prefix these with[\s\S]{0,220}npm run tvdoctor -- test http:\/\/127\.0\.0\.1:3000/iu,
+    /From a source checkout, prefix these with[\s\S]{0,220}npm run uiproof -- test http:\/\/127\.0\.0\.1:3000/iu,
   );
 });
 
@@ -333,7 +333,7 @@ test('first-run docs lead with the MCP repair workflow and retain the seeded TV 
     assert.ok(start >= 0 && end > start, `${label} should present MCP setup before scope details`);
     assert.ok(end < markdown.indexOf(demoHeading), `${label} should present the agent path before the TV demo`);
     const setup = markdown.slice(start, end);
-    assert.match(setup, /npm ci[\s\S]{0,100}npm run build:packages[\s\S]{0,100}npm run tvdoctor -- setup/u);
+    assert.match(setup, /npm ci[\s\S]{0,100}npm run build:packages[\s\S]{0,100}npm run uiproof -- setup/u);
     assert.match(setup, /tvdoctor_scan[\s\S]*tvdoctor_triage[\s\S]*tvdoctor_verify_fix/u);
     assert.match(setup, /partial|untested/iu);
   }
@@ -350,7 +350,7 @@ test('first-run docs lead with the MCP repair workflow and retain the seeded TV 
     ['demo guide', demo],
     ['examples', examples],
   ]) {
-    assert.match(markdown, /tvdoctor (?:-- )?demo/u, `${label} should show the first-success demo command`);
+    assert.match(markdown, /uiproof (?:-- )?demo/u, `${label} should show the first-success demo command`);
     assert.match(markdown, /6 actions/u, `${label} should preserve the proven action count`);
     assert.match(markdown, /1 state/u, `${label} should preserve the proven state count`);
     assert.match(markdown, /1 issue/u, `${label} should preserve the proven issue count`);
@@ -369,7 +369,7 @@ test('distribution, setup, experimental boundaries, and exit codes stay consiste
 
   for (const [label, markdown] of [['README', readme], ['CLI README', cliReadme]]) {
     assert.match(markdown, /not published to npm yet/iu, `${label} must not imply npm availability`);
-    assert.match(markdown, /tvdoctor (?:-- )?setup/u, `${label} should explain explicit Chromium setup`);
+    assert.match(markdown, /uiproof (?:-- )?setup/u, `${label} should explain explicit Chromium setup`);
     assert.match(markdown, /web[^\n]*Experimental/iu, `${label} should mark web support Experimental`);
     assert.match(markdown, /Android TV[^\n]*Experimental/iu, `${label} should mark Android TV support Experimental`);
     assert.match(markdown, /\| `?0`? \|[^\n]*requested (?:failure )?policy[^\n]*seeded[^\n]*demo/iu, `${label} should document demo success under code 0`);
@@ -391,7 +391,7 @@ test('user-facing docs expose the local privacy controls and their limits', () =
   const cliReadme = readFileSync(path.join(repositoryRoot, 'packages/cli/README.md'), 'utf8');
 
   for (const [label, markdown] of [['README', readme], ['CLI README', cliReadme]]) {
-    assert.match(markdown, /tvdoctor privacy/u, `${label} should expose the privacy command`);
+    assert.match(markdown, /uiproof privacy/u, `${label} should expose the privacy command`);
     assert.match(markdown, /--no-screenshots/u, `${label} should document screenshot suppression`);
     assert.match(markdown, /--target-redaction origin/u, `${label} should document strict target minimisation`);
     assert.match(markdown, /--record-video/u, `${label} should document opt-in video`);
@@ -403,13 +403,13 @@ test('package smoke explicitly proves npx cannot install a missing package', () 
   const repositoryRoot = path.resolve(import.meta.dirname, '..');
   const packageSmoke = readFileSync(path.join(repositoryRoot, 'scripts/package-smoke.mjs'), 'utf8');
 
-  assert.match(packageSmoke, /runNpx\(\["--no-install", "-c", "tvdoctor --version"\]/u);
-  assert.match(packageSmoke, /runNpx\(\["--no-install", "-c", "tvdoctor --help"\]/u);
+  assert.match(packageSmoke, /runNpx\(\["--no-install", "-c", "uiproof --version"\]/u);
+  assert.match(packageSmoke, /runNpx\(\["--no-install", "-c", "uiproof --help"\]/u);
 });
 
 test('composite action keeps baseline review read-only by default and gates PR writes', () => {
   const repositoryRoot = path.resolve(import.meta.dirname, '..');
-  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replace(/\r\n/gu, '\n');
+  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replaceAll('\r\n', '\n');
   const workflow = readFileSync(path.join(repositoryRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
 
   assert.match(action, /\n {2}baseline:\n[\s\S]{0,180}default:\s*["']{0,1}["']{0,1}\s*$/mu);
@@ -425,7 +425,7 @@ test('composite action keeps baseline review read-only by default and gates PR w
   assert.match(action, /Refusing a write-capable token[\s\S]{0,500}target repository checkout/iu);
   assert.match(action, /pull_request_target/iu);
   assert.match(action, /same-repository pull requests/iu);
-  assert.match(action, /TVDoctor regression check/iu);
+  assert.match(action, /UIProof regression check/iu);
   assert.match(action, /MAX_COMMENT_CHARS\s*=\s*2_400/u);
   assert.match(action, /COMMENT_MARKER\s*=\s*"<!-- tvdoctor:pr-regression-check:v1 -->"/u);
   assert.match(action, /\n {2}github-app-slug:\n[\s\S]{0,250}actions\/create-github-app-token/u);
@@ -440,45 +440,45 @@ test('composite action keeps baseline review read-only by default and gates PR w
 
 test('PR comment creates a marked bounded comment only after a complete GitHub lookup', () => {
   const result = runActionCommentExecution({
-    summary: '# TVDoctor CI: PASSED\nRun: **completed** · Findings: **0**\n',
+    summary: '# UIProof CI: PASSED\nRun: **completed** · Findings: **0**\n',
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.requests.map(({ method }) => method), ['GET', 'POST']);
   assert.equal(result.requests[0].url, 'https://api.github.test/repos/tvdoctor/example/issues/42/comments?per_page=100&page=1');
   assert.equal(result.requests[1].url, 'https://api.github.test/repos/tvdoctor/example/issues/42/comments');
-  assert.match(result.body, /^### TVDoctor regression check — PASSED/mu);
+  assert.match(result.body, /^### UIProof regression check — PASSED/mu);
   assert.ok(result.body.endsWith('<!-- tvdoctor:pr-regression-check:v1 -->'));
   assert.ok(result.body.length <= 2_400);
 });
 
 test('PR comment updates the latest matching bot comment across bounded pages', () => {
   const marker = '<!-- tvdoctor:pr-regression-check:v1 -->';
-  const older = { id: 100, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `### TVDoctor regression check — PASSED\n\n${marker}` };
-  const latest = { id: 213, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `### TVDoctor regression check — FAILED\n\n${marker}` };
+  const older = { id: 100, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `### UIProof regression check — PASSED\n\n${marker}` };
+  const latest = { id: 213, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `### UIProof regression check — FAILED\n\n${marker}` };
   const commentPages = [
     [...Array.from({ length: 99 }, (_, index) => ({
       id: index + 1,
       user: { type: 'User', login: 'other-user' },
-      body: `### TVDoctor regression check — FAILED\n\n${marker}`,
+      body: `### UIProof regression check — FAILED\n\n${marker}`,
     })), older],
     [latest, { id: 450, user: { type: 'Bot', login: 'random[bot]' }, body: 'unrelated bot comment' }],
   ];
   const result = runActionCommentExecution({
-    summary: '# TVDoctor CI: FAILED\nRun: **completed** · Findings: **3**\n',
+    summary: '# UIProof CI: FAILED\nRun: **completed** · Findings: **3**\n',
     commentPages,
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.requests.map(({ method }) => method), ['GET', 'GET', 'PATCH']);
   assert.equal(result.requests[2].url, 'https://api.github.test/repos/tvdoctor/example/issues/comments/213');
-  assert.match(result.requests[2].payload.body, /TVDoctor regression check — FAILED/u);
+  assert.match(result.requests[2].payload.body, /UIProof regression check — FAILED/u);
   assert.ok(result.requests[2].payload.body.endsWith(marker));
   assert.equal(result.identityRequests.length, 1);
   assert.equal(result.identityRequests[0].url, 'https://api.github.test/user');
 });
 
-test('PR comment ignores a spoofed different bot with an otherwise exact TVDoctor marker', () => {
+test('PR comment ignores a spoofed different bot with an otherwise exact UIProof marker', () => {
   const marker = '<!-- tvdoctor:pr-regression-check:v1 -->';
-  const body = `### TVDoctor regression check — PASSED\n\n${marker}`;
+  const body = `### UIProof regression check — PASSED\n\n${marker}`;
   const spoofed = { id: 456, user: { type: 'Bot', login: 'unrelated[bot]' }, body };
   const own = { id: 123, user: { type: 'Bot', login: 'github-actions[bot]' }, body };
   const update = runActionCommentExecution({ commentPages: [[spoofed, own]] });
@@ -492,7 +492,7 @@ test('PR comment ignores a spoofed different bot with an otherwise exact TVDocto
 });
 
 test('custom GitHub App installation token updates only its configured app bot', () => {
-  const body = '### TVDoctor regression check — PASSED\n\n<!-- tvdoctor:pr-regression-check:v1 -->';
+  const body = '### UIProof regression check — PASSED\n\n<!-- tvdoctor:pr-regression-check:v1 -->';
   const result = runActionCommentExecution({
     githubAppSlug: 'tvdoctor-ci',
     commentPages: [[
@@ -507,7 +507,7 @@ test('custom GitHub App installation token updates only its configured app bot',
 });
 
 test('bot identity from GET /user overrides the default and rejects a mismatched configured GitHub App', () => {
-  const body = '### TVDoctor regression check — PASSED\n\n<!-- tvdoctor:pr-regression-check:v1 -->';
+  const body = '### UIProof regression check — PASSED\n\n<!-- tvdoctor:pr-regression-check:v1 -->';
   const identity = { status: 200, body: { type: 'Bot', login: 'authenticated-app[bot]' } };
   const verified = runActionCommentExecution({
     identity,
@@ -544,9 +544,9 @@ test('PR comment never edits users or bot comments without its exact marker', ()
   const marker = '<!-- tvdoctor:pr-regression-check:v1 -->';
   const result = runActionCommentExecution({
     commentPages: [[
-      { id: 11, user: { type: 'User', login: 'person' }, body: `### TVDoctor regression check — PASSED\n\n${marker}` },
+      { id: 11, user: { type: 'User', login: 'person' }, body: `### UIProof regression check — PASSED\n\n${marker}` },
       { id: 12, user: { type: 'Bot', login: 'other[bot]' }, body: 'Different tool\n\n' + marker },
-      { id: 13, user: { type: 'Bot', login: 'other[bot]' }, body: '### TVDoctor regression check — PASSED' },
+      { id: 13, user: { type: 'Bot', login: 'other[bot]' }, body: '### UIProof regression check — PASSED' },
       { id: 14, user: { type: 'User', login: 'person' }, body: 'Comment quoting the marker: ' + marker },
     ]],
   });
@@ -559,7 +559,7 @@ test('PR comment does not create a duplicate if GitHub refuses to update a match
     commentPages: [[{
       id: 19,
       user: { type: 'Bot', login: 'github-actions[bot]' },
-      body: '### TVDoctor regression check — PASSED\n\n<!-- tvdoctor:pr-regression-check:v1 -->',
+      body: '### UIProof regression check — PASSED\n\n<!-- tvdoctor:pr-regression-check:v1 -->',
     }]],
     writeFailure: true,
   });
@@ -570,7 +570,7 @@ test('PR comment does not create a duplicate if GitHub refuses to update a match
 
 test('PR comment fails closed when pagination or GitHub APIs cannot verify prior comments', () => {
   const fullPage = Array.from({ length: 100 }, (_, index) => ({
-    id: index + 1, user: { type: 'User', login: 'person' }, body: 'No TVDoctor marker',
+    id: index + 1, user: { type: 'User', login: 'person' }, body: 'No UIProof marker',
   }));
   for (const [scenario, expected, requests] of [
     [{ commentPages: Array.from({ length: 5 }, () => fullPage) }, /lookup exceeded 500 comments/u, 5],
@@ -602,14 +602,14 @@ test('PR comment security preflight blocks unsafe events and tokens before netwo
 
 test('composite action prefers an explicit baseline and safely discovers the reviewed committed baseline', () => {
   const repositoryRoot = path.resolve(import.meta.dirname, '..');
-  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replace(/\r\n/gu, '\n');
+  const action = readFileSync(path.join(repositoryRoot, 'action.yml'), 'utf8').replaceAll('\r\n', '\n');
   const runStep = extractRunTvDoctorStep(action);
 
   const explicitAssignment = runStep.indexOf('baseline_path="$TVDOCTOR_BASELINE"');
   const explicitGuard = runStep.indexOf('if [[ -n "$baseline_path" ]]');
   const discoveryPath = runStep.indexOf('reviewed_baseline="${GITHUB_WORKSPACE}/.tvdoctor/baseline.json"');
-  assert.ok(explicitAssignment >= 0, 'Run TVDoctor should start baseline selection from the explicit input');
-  assert.ok(explicitGuard > explicitAssignment, 'Run TVDoctor should test the explicit input after assigning it');
+  assert.ok(explicitAssignment >= 0, 'Run UIProof should start baseline selection from the explicit input');
+  assert.ok(explicitGuard > explicitAssignment, 'Run UIProof should test the explicit input after assigning it');
   assert.ok(discoveryPath > explicitGuard, 'automatic discovery should run only after checking the explicit input');
   assert.match(runStep, /reviewed_baseline="\$\{GITHUB_WORKSPACE\}\/\.tvdoctor\/baseline\.json"/u);
   assert.match(runStep, /if \[\[ -f "\$reviewed_baseline" && ! -L "\$reviewed_baseline" \]\]; then\s*\r?\n\s*baseline_path="\$reviewed_baseline"/u);
@@ -673,7 +673,7 @@ test('job summary renders a bounded navigation graph overview and degrades clean
 
 test('PR comment shows reviewed baseline selection and bounded navigation graph coverage', () => {
   const body = runActionCommentScenario({
-    summary: '# TVDoctor CI: PASSED\n\nRun: **completed** · Policy: fail on **high** · Findings: **0**\n',
+    summary: '# UIProof CI: PASSED\n\nRun: **completed** · Policy: fail on **high** · Findings: **0**\n',
     baselineSource: 'committed',
     navigationGraph: {
       schemaVersion: 'tvdoctor.navigation-focus-graph/v2',
@@ -702,7 +702,7 @@ test('PR comment shows reviewed baseline selection and bounded navigation graph 
 
 test('PR comment ignores malformed navigation graph overview without affecting baseline regression output', () => {
   const body = runActionCommentScenario({
-    summary: '# TVDoctor CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **1**\n',
+    summary: '# UIProof CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **1**\n',
     baselineSource: 'input',
     comparisonJson: {
       schemaVersion: 'tvdoctor.comparison/v1',
@@ -731,7 +731,7 @@ test('PR comment ignores malformed navigation graph overview without affecting b
 test('PR comment reports bounded regression deltas and sanitises structured detail', () => {
   const body = runActionCommentScenario({
     summary: [
-      '# TVDoctor CI: FAILED',
+      '# UIProof CI: FAILED',
       '',
       'Run: **completed** · Policy: fail on **high** · Findings: **3**',
       '',
@@ -771,7 +771,7 @@ test('PR comment reports bounded regression deltas and sanitises structured deta
     artifact: 'tvdoctor-report-123-2',
   });
 
-  assert.match(body, /^### TVDoctor regression check — FAILED/mu);
+  assert.match(body, /^### UIProof regression check — FAILED/mu);
   assert.match(body, /Current findings: \*\*3\*\*/u);
   assert.match(body, /\*\*2 introduced\*\* · \*\*1 resolved\*\* · \*\*1 directional changes\*\*/u);
   assert.match(body, /\*\*1 latency regressions\*\*/u);
@@ -793,7 +793,7 @@ test('PR comment enriches introduced findings with exact replay and source corre
     { key: 'DOWN', repeat: 1 },
   ];
   const body = runActionCommentScenario({
-    summary: '# TVDoctor CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **2**\n',
+    summary: '# UIProof CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **2**\n',
     comparisonJson: {
       schemaVersion: 'tvdoctor.comparison/v1',
       status: 'regressed',
@@ -865,10 +865,10 @@ test('PR comment enriches introduced findings with exact replay and source corre
   });
 
   assert.match(body, /`NAV-1` · `remote\.reachability` · \*\*HIGH\*\*[\s\S]*Sequence: `RIGHT × 2 → SELECT → DOWN`/u);
-  assert.match(body, /Replay: `tvdoctor replay NAV-1 --report tvdoctor-report\/report\.json`/u);
+  assert.match(body, /Replay: `uiproof replay NAV-1 --report tvdoctor-report\/report\.json`/u);
   assert.match(body, /Source: `src\/＠team\/App\.tsx:12`, `src\/player\.ts:44`/u);
   assert.match(body, /`NAV-2` · `remote\.self-loop` · \*\*MEDIUM\*\*[\s\S]*Sequence: `LEFT`/u);
-  assert.doesNotMatch(body, /tvdoctor replay NAV-2/u);
+  assert.doesNotMatch(body, /uiproof replay NAV-2/u);
   assert.doesNotMatch(body, /src\/third\.ts|private\/secret|outside\.ts|REPORT_TITLE_CANARY|SOURCE_SNIPPET_CANARY|@team/u);
   assert.ok(body.length <= 2_400, `comment should stay within bound, got ${body.length}`);
 });
@@ -885,7 +885,7 @@ test('PR comment ignores malformed and oversized enrichment artifacts without lo
     },
   };
   const malformedBody = runActionCommentScenario({
-    summary: '# TVDoctor CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **1**\n',
+    summary: '# UIProof CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **1**\n',
     comparisonJson,
     report: '{',
     sourceCorrelation: {
@@ -894,7 +894,7 @@ test('PR comment ignores malformed and oversized enrichment artifacts without lo
     },
   });
   const oversizedBody = runActionCommentScenario({
-    summary: '# TVDoctor CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **1**\n',
+    summary: '# UIProof CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **1**\n',
     comparisonJson,
     report: 'x'.repeat((2 * 1024 * 1024) + 1),
     sourceCorrelation: 'y'.repeat((512 * 1024) + 1),
@@ -909,9 +909,9 @@ test('PR comment ignores malformed and oversized enrichment artifacts without lo
 
 test('PR comment falls back to bounded comparison Markdown counts without copying raw bullets', () => {
   const body = runActionCommentScenario({
-    summary: '# TVDoctor CI: PASSED\n\nRun: **completed** · Policy: fail on **high** · Findings: **0**\n',
+    summary: '# UIProof CI: PASSED\n\nRun: **completed** · Policy: fail on **high** · Findings: **0**\n',
     comparisonMarkdown: [
-      '# TVDoctor Baseline Comparison',
+      '# UIProof Baseline Comparison',
       '',
       '- Status: **CHANGED**',
       '',
@@ -932,7 +932,7 @@ test('PR comment falls back to bounded comparison Markdown counts without copyin
     ].join('\n'),
   });
 
-  assert.match(body, /^### TVDoctor regression check — PASSED/mu);
+  assert.match(body, /^### UIProof regression check — PASSED/mu);
   assert.match(body, /Baseline comparison: \*\*CHANGED\*\* · \*\*2 introduced\*\* · \*\*1 resolved\*\* · \*\*2 directional changes\*\*/u);
   assert.match(body, /Artifact: `tvdoctor-report-123-2`/u);
   assert.doesNotMatch(body, /RAW_DIRECTION_CANARY|SECOND_DIRECTION_CANARY|@ops/u);
@@ -963,7 +963,7 @@ test('PR comment drops oversized detail sections instead of failing the bounded 
     },
   });
   const body = runActionCommentScenario({
-    summary: '# TVDoctor CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **6**\n',
+    summary: '# UIProof CI: FAILED\n\nRun: **completed** · Policy: fail on **high** · Findings: **6**\n',
     comparisonJson: {
       schemaVersion: 'tvdoctor.comparison/v1',
       status: 'regressed',

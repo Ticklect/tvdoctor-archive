@@ -155,7 +155,7 @@ export async function withPackagedDemoFixture<T>(
   const address = server.address();
   if (address === null || typeof address === "string") {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-    throw new Error("TVDoctor could not determine the packaged demo server address.");
+    throw new Error("UIProof could not determine the packaged demo server address.");
   }
   const target = `http://127.0.0.1:${String(address.port)}/`;
   try {

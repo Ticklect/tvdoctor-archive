@@ -1,12 +1,12 @@
+import { createHash } from "node:crypto";
 import { compileIssueReplay } from "@tvdoctor/core";
-import type {
-  PlaywrightWebDriver,
-  WebLogEntry,
-} from "@tvdoctor/driver-web";
+import type { PlaywrightWebDriver, WebLogEntry } from "@tvdoctor/driver-web";
 import type {
   RemoteKey,
+  StateSnapshot,
   TVDoctorIssue,
   TVDoctorReplayV1,
+  UiNodeSnapshot,
 } from "@tvdoctor/protocol";
 import {
   sanitiseEvidenceJson,
@@ -24,15 +24,18 @@ import {
   type AuditRunProducts,
   type CapturedIssue,
 } from "./node-audit-contracts.js";
-import {
-  captureContext,
-  focusedIdentity,
-  modalFocusSource,
-  persistedSnapshot,
-} from "./node-audit-evidence-context.js";
 import { sequenceForIssue } from "./node-audit-selection.js";
+import { EvidenceCaptureFailure, safeEvidenceFailureReason } from "./node-audit-evidence-failure.js";
+import { captureContext, type PreparedEvidenceBinding } from "./node-audit-evidence-capture.js";
+import {
+  modalOpenRecurrenceReason,
+  modalRecurrenceReason,
+  sourceModalWitness,
+  type ModalOpenWitness,
+  type ModalSourceWitness,
+} from "./node-audit-evidence-witness.js";
 
-export { boundedSnapshot, EVIDENCE_EXCERPT_MAX_NODES } from "./node-audit-evidence-context.js";
+export type { PreparedEvidenceBinding } from "./node-audit-evidence-capture.js";
 
 function asJson(value: unknown): import("@tvdoctor/reporters").JsonValue {
   return JSON.parse(JSON.stringify(value)) as import("@tvdoctor/reporters").JsonValue;
@@ -57,7 +60,76 @@ export function redactedConsoleEvidence(logs: readonly WebLogEntry[]): import("@
   }))));
 }
 
-const EVIDENCE_CAPTURE_FAILED_REASON = "Evidence capture was inconclusive because the bounded evidence journey failed.";
+export const EVIDENCE_EXCERPT_MAX_NODES = 150;
+
+/**
+ * Bounded excerpt of a snapshot's UI tree for report embedding. Complex real
+ * pages can produce trees whose serialised form would exceed the reporters'
+ * sanitisation budget; this retains only the first N nodes depth-first.
+ */
+function boundedUiTree(tree: readonly UiNodeSnapshot[]): { tree: readonly UiNodeSnapshot[]; truncated: boolean } {
+  let retained = 0;
+  let truncated = false;
+  const walk = (nodes: readonly UiNodeSnapshot[]): UiNodeSnapshot[] => {
+    const result: UiNodeSnapshot[] = [];
+    for (const node of nodes) {
+      if (retained >= EVIDENCE_EXCERPT_MAX_NODES) {
+        truncated = true;
+        return result;
+      }
+      const { children, ...rest } = node;
+      retained += 1;
+      result.push({
+        ...rest,
+        ...(children.length > 0
+          ? { children: walk(children) }
+          : { children: [] }),
+      });
+    }
+    return result;
+  };
+  return { tree: walk(tree), truncated };
+}
+
+export function boundedSnapshot(snapshot: StateSnapshot): StateSnapshot {
+  if (snapshot.uiTree.status !== "available") return snapshot;
+  const bounded = boundedUiTree(snapshot.uiTree.value);
+  const metadata = (snapshot as StateSnapshot & { uiTreeMetadata?: {
+    status: string; value?: { truncated?: boolean };
+  } }).uiTreeMetadata;
+  return {
+    ...snapshot,
+    uiTree: { status: "available", value: bounded.tree },
+    ...(bounded.truncated ? { uiTreeMetadata: { status: "available",
+      value: { ...metadata?.value, truncated: true } } } : {}),
+  };
+}
+
+function persistedSnapshot(snapshot: StateSnapshot, targetRedaction?: "origin"): StateSnapshot {
+  const bounded = boundedSnapshot(snapshot);
+  if (targetRedaction !== "origin" || bounded.location.status !== "available") return bounded;
+  try {
+    return {
+      ...bounded,
+      location: { status: "available", value: new URL(bounded.location.value).origin },
+    };
+  } catch {
+    return {
+      ...bounded,
+      location: { status: "unavailable", reason: "Location omitted by strict target redaction." },
+    };
+  }
+}
+
+function focusedIdentity(snapshot: StateSnapshot): string | null {
+  if (snapshot.focusedElement.status !== "available") return null;
+  const target = snapshot.focusedElement.value;
+  for (const value of [target?.stableId, target?.name, target?.role]) {
+    const candidate = value?.trim();
+    if (candidate !== undefined && candidate.length > 0) return candidate;
+  }
+  return null;
+}
 
 /**
  * Return a bounded reason when a fresh evidence journey no longer witnesses
@@ -67,7 +139,19 @@ const EVIDENCE_CAPTURE_FAILED_REASON = "Evidence capture was inconclusive becaus
 export function freshEvidenceDriftReason(
   issue: TVDoctorIssue,
   context: Pick<Awaited<ReturnType<typeof captureContext>>, "before" | "after" | "action">,
+  sourceModal?: ModalSourceWitness | null,
+  sourceOpen?: ModalOpenWitness | null,
 ): string | null {
+  if (issue.rule === "keyboard.modal-focus-escape" || issue.rule === "keyboard.modal-tab-focus-loss") {
+    return sourceModal === undefined || sourceModal === null
+      ? "evidence-source-unbound"
+      : modalRecurrenceReason(issue, sourceModal, context.before, context.after, context.action);
+  }
+  if (issue.rule === "keyboard.modal-open-focus-not-transferred") {
+    return sourceOpen === undefined || sourceOpen === null
+      ? "evidence-source-unbound"
+      : modalOpenRecurrenceReason(context.before, context.after, context.action, sourceOpen);
+  }
   const transition = issue.transition;
   if (transition === null) return null;
   const before = focusedIdentity(context.before);
@@ -105,7 +189,7 @@ function evidenceUnavailableIssue(sourceIssue: TVDoctorIssue, rawReason: string)
       {
         kind: "verified-fact",
         summary: reason,
-        source: "TVDoctor bounded evidence capture",
+        source: "UIProof bounded evidence capture",
         artifact: null,
       },
     ],
@@ -165,16 +249,28 @@ export async function captureIssue(
   targetRedaction?: "origin",
   fixtureProfileSelection = false,
   maximumDurationMs = EVIDENCE_CAPTURE_PER_ISSUE_TIMEOUT_MS,
+  binding?: PreparedEvidenceBinding,
+  signal?: AbortSignal,
 ): Promise<CapturedIssue> {
   const sequence = sequenceForIssue(products, sourceIssue);
   const compiled = sourceIssue.reproduction.status === "available" ? compileIssueReplay(sourceIssue) : null;
   const plan = compiled?.status === "compiled" ? compiled.plan : null;
+  const sourceModal = sourceModalWitness(sourceIssue, products);
+  const needsSourceModal = sourceIssue.rule === "keyboard.modal-focus-escape"
+    || sourceIssue.rule === "keyboard.modal-tab-focus-loss";
+  const sourceOpen = plan?.keyboardModalOpenIdentity ?? null;
   const failedSlot = (slot: string, reason: string): IssueEvidenceArtifactInput => ({
     slot: slot as IssueEvidenceSlot,
     capture: { status: "failed", reason },
   });
   let context: Awaited<ReturnType<typeof captureContext>>;
   try {
+    if (needsSourceModal && sourceModal === null) {
+      throw new EvidenceCaptureFailure("evidence-source-unbound");
+    }
+    if (sourceIssue.rule === "keyboard.modal-open-focus-not-transferred" && sourceOpen === null) {
+      throw new EvidenceCaptureFailure("evidence-source-unbound");
+    }
     const driver = reuseDriver ?? createDriver();
     context = await captureContext(
       target,
@@ -184,16 +280,24 @@ export async function captureIssue(
       maximumDurationMs,
       captureScreenshots,
       fixtureProfileSelection,
-      modalFocusSource(sourceIssue, sequence),
+      sourceModal,
+      binding,
+      signal,
     );
-    const driftReason = freshEvidenceDriftReason(sourceIssue, context);
-    if (driftReason !== null) throw new Error(driftReason);
-  } catch {
+    const driftReason = freshEvidenceDriftReason(sourceIssue, context, sourceModal, sourceOpen);
+    if (driftReason !== null) {
+      throw new EvidenceCaptureFailure(driftReason === "evidence-modal-state-drift"
+        ? "evidence-modal-state-drift" : "evidence-rule-nonrecurrence");
+    }
+    if (signal?.aborted === true || binding?.signal?.aborted === true) {
+      throw new EvidenceCaptureFailure("evidence-interrupted");
+    }
+  } catch (error) {
     return await writeFailedCaptureEvidence(
       store,
       sourceIssue,
       sequence,
-      EVIDENCE_CAPTURE_FAILED_REASON,
+      safeEvidenceFailureReason(error, signal ?? binding?.signal),
       captureScreenshots,
     );
   }
@@ -233,6 +337,11 @@ export async function captureIssue(
               afterFocusedElement: focusedIdentity(context.after),
             },
             recordedExpectedElement: sourceIssue.transition?.expectedElement ?? null,
+            ...(context.before.location.status === "available"
+              && context.after.location.status === "available"
+              && context.before.location.value === context.after.location.value
+              ? { routeSha256: createHash("sha256").update(context.before.location.value).digest("hex") }
+              : {}),
           }));
           return { status: "available" as const, format: "json" as const, value };
         })(),
@@ -397,6 +506,7 @@ export async function captureIssuesWithinBudget(
   targetRedaction?: "origin",
   fixtureProfileSelection = false,
   maxIssuesWithFreshEvidence = MAX_ISSUES_WITH_FRESH_EVIDENCE,
+  binding?: PreparedEvidenceBinding,
 ): Promise<readonly CapturedIssue[]> {
   if (!Number.isSafeInteger(maxIssuesWithFreshEvidence)
     || maxIssuesWithFreshEvidence < 1
@@ -447,6 +557,8 @@ export async function captureIssuesWithinBudget(
           targetRedaction,
           fixtureProfileSelection,
           Math.min(EVIDENCE_CAPTURE_PER_ISSUE_TIMEOUT_MS, MAX_EVIDENCE_CAPTURE_DURATION_MS - elapsedMs),
+          binding,
+          signal,
         );
       } else {
         captured[index] = await capture(store, target, products, issue, createDriver);

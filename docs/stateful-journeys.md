@@ -1,6 +1,6 @@
 # Stateful web journeys
 
-TVDoctor supports repeatable setup of authenticated or stateful Chromium apps
+UIProof supports repeatable setup of authenticated or stateful Chromium apps
 before an audit or deterministic replay. A journey is a local JSON file passed
 to the existing `--journey PATH` option. It uses the existing
 `tvdoctor.journey/v1` schema and stores a SHA-256 of the canonical *configuration*
@@ -34,7 +34,7 @@ For PowerShell:
 ```powershell
 $env:TVDOCTOR_JOURNEY_EMAIL = "<your-test-account-email>"
 $env:TVDOCTOR_JOURNEY_PASSWORD = "<your-test-account-password>"
-npm run tvdoctor -- scan http://127.0.0.1:5173/login --input keyboard --journey .\my-journey.json --output .\Tests\my-new-audit
+npm run uiproof -- scan http://127.0.0.1:5173/login --input keyboard --journey .\my-journey.json --output .\Tests\my-new-audit
 ```
 
 Use a dedicated test account and isolated test environment: login and the

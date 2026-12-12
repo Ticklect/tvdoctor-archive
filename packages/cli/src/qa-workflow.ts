@@ -98,7 +98,7 @@ export async function runQaWorkflow(options: QaWorkflowOptions): Promise<QaWorkf
   const summaryPath = join(root, "qa-summary.json");
   const childArgs = options.source === "url"
     ? ["check", options.target, "--json", "--output", originalDirectory,
-      "--mode", options.mode ?? "standard", "--fail-on", options.failOn ?? "any",
+      "--mode", options.mode ?? "standard", "--fail-on", options.failOn ?? "any", "--require-target-route",
       ...(options.safeInteractions === false ? [] : ["--interactions"]),
       ...(options.safeLinks === true ? ["--safe-links"] : []),
       ...(options.sourceRoot === undefined ? [] : ["--source-root", options.sourceRoot]),

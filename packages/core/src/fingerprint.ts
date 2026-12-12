@@ -5,6 +5,7 @@ import type {
   UiNodeSnapshot,
 } from "@tvdoctor/protocol";
 import type { ExplorationTermination } from "./explorer-contracts.js";
+import { HASH32_FIRST_SEED, HASH32_SECOND_SEED, hash32 } from "./hash32.js";
 
 /**
  * Drivers may extend StateSnapshot with observation metadata. Structural
@@ -164,6 +165,8 @@ const ACTION_MODE_NAMES: ReadonlySet<string> = new Set([
   "expand", "expanded", "collapse", "collapsed", "enable", "enabled", "disable", "disabled",
   "show", "hide",
 ]);
+/** Shared empty pattern counts for non-collection nodes; never mutated. */
+const NO_REPEATED_PATTERNS: ReadonlyMap<string, number> = new Map();
 
 const CONFIDENCE_RANK: Readonly<Record<MatchConfidence, number>> = {
   low: 0,
@@ -179,14 +182,41 @@ function bounded(value: string): string {
   return value.slice(0, MAX_SIGNAL_LENGTH);
 }
 
+/**
+ * Printable-ASCII tokens without whitespace or uppercase letters are already a
+ * fixed point of every normaliseWhitespace step (NFKC leaves ASCII unchanged,
+ * and there is nothing to trim, collapse, or lowercase), so skip the pipeline.
+ */
+// eslint-disable-next-line no-control-regex -- the excluded range is the point: control/whitespace characters must take the slow path.
+const ALREADY_NORMALISED_TOKEN = /^[^\u0000-\u0020\u0041-\u005a\u007f-\u{10ffff}]*$/u;
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/giu;
+const LONG_HEX_PATTERN = /\b[0-9a-f]{12,}\b/giu;
+const LONG_HEX_RUN = /[0-9a-f]{12}/u;
+
 function normaliseWhitespace(value: string): string {
+  if (ALREADY_NORMALISED_TOKEN.test(value)) return value;
   return value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
+/**
+ * The UUID shape needs at least 36 characters and a hyphen; the hex shape
+ * needs a 12-character run. Short identifiers (the overwhelming majority)
+ * cannot match, so only pay for the scans when a match is possible. The
+ * replacements themselves are unchanged, preserving identity output.
+ */
+function replaceGeneratedIdentifiers(value: string): string {
+  let result = value;
+  if (result.length >= 36 && result.includes("-")) {
+    result = result.replace(UUID_PATTERN, "<uuid>");
+  }
+  if (result.length >= 12 && LONG_HEX_RUN.test(result)) {
+    result = result.replace(LONG_HEX_PATTERN, "<hex>");
+  }
+  return result;
+}
+
 function normaliseGeneratedParts(value: string): string {
-  return bounded(normaliseWhitespace(value)
-    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/giu, "<uuid>")
-    .replace(/\b[0-9a-f]{12,}\b/giu, "<hex>")
+  return bounded(replaceGeneratedIdentifiers(normaliseWhitespace(value))
     .replace(/\d+(?:\.\d+)?/gu, "#"));
 }
 
@@ -198,7 +228,7 @@ function normaliseGeneratedParts(value: string): string {
  * the query parser and its sorting/allocation never see more than 4 KiB.
  */
 function oversizedSelectorIdentity(value: string): string {
-  return `!oversized:${value.length}:${hash32(value, 0x811c9dc5)}${hash32(value, 0x9e3779b9)}`;
+  return `!oversized:${value.length}:${hash32(value, HASH32_FIRST_SEED)}${hash32(value, HASH32_SECOND_SEED)}`;
 }
 
 /** Only explicit navigation selectors are identity; clocks, tokens and incidental queries are not. */
@@ -207,9 +237,16 @@ function navigationSelectors(value: string): string {
   const entries = [...new URLSearchParams(value)].flatMap(([name, selector]) => {
     const key = normaliseWhitespace(name);
     if (!NAVIGATION_QUERY_KEYS.has(key) || selector.trim().length === 0) return [];
-    return [`${key}=${normaliseStableIdentifier(selector)}`];
+    return [{ key, selector: normaliseStableIdentifier(selector) }];
   });
-  return entries.sort().join("&");
+  // Stable sorting canonicalizes distinct keys without changing the order of
+  // repeated values (URLSearchParams.get observes the first such value).
+  return entries.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+    // Escape decoded delimiters (including the surrounding identity separators)
+    // so one selector cannot impersonate multiple query pairs or identity fields.
+    .map(({ key, selector }) => `${key}=${selector.replace(/[%&=]/gu, encodeURIComponent)
+      .replaceAll(String.fromCharCode(29), "%1D").replaceAll(String.fromCharCode(30), "%1E")
+      .replaceAll(String.fromCharCode(31), "%1F")}`).join("&");
 }
 
 function normaliseLocation(value: string): string {
@@ -249,9 +286,7 @@ function normaliseStableIdentifier(value: string | null | undefined): string {
   // Numeric suffixes in explicit TV/resource IDs are commonly meaningful
   // (card-1, card-2, ...). Only normalise shapes that are overwhelmingly
   // likely to be generated rather than erasing every number.
-  return bounded(normaliseWhitespace(value)
-    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/giu, "<uuid>")
-    .replace(/\b[0-9a-f]{12,}\b/giu, "<hex>"));
+  return bounded(replaceGeneratedIdentifiers(normaliseWhitespace(value)));
 }
 
 function normaliseName(value: string | undefined): string {
@@ -322,6 +357,10 @@ function structureFor(nodes: readonly UiNodeSnapshot[]): StructureComputation {
   let actionModeCount = 0;
 
   let visitedNodes = 0;
+  // The bounded collection sample and the main traversal both inspect the
+  // same first children. Cache only those per-call results; snapshots may be
+  // mutable, so this cache must never survive a single fingerprint operation.
+  const sampledCollectionPatterns = new WeakMap<UiNodeSnapshot, string | null>();
   const visit = (node: UiNodeSnapshot, depth: number, collectionItem: boolean, repeatedItem = false): { signature: string; exposesFocus: boolean } => {
     if (visitedNodes >= MAX_FINGERPRINT_NODES) {
       truncated = true;
@@ -354,21 +393,27 @@ function structureFor(nodes: readonly UiNodeSnapshot[]): StructureComputation {
     }
 
     nodeCount += 1;
-    const geometry = boundsSignature(node.bounds);
+    // boundsSignature is non-empty exactly when bounds are present, and the
+    // structure signature deliberately excludes geometry, so only the count
+    // is needed here; avoid building a string per node for it.
+    if (node.bounds !== null && node.bounds !== undefined) geometryCount += 1;
     if (stableIdentifier.length > 0) stableIdentifierCount += 1;
     if (role.length > 0) roleCount += 1;
-    if (geometry.length > 0) geometryCount += 1;
 
-    const childIsCollectionItem = collectionItem || VIRTUALISED_COLLECTION_ROLES.has(role);
-    const repeatedPatterns = new Map<string, number>();
-    if (VIRTUALISED_COLLECTION_ROLES.has(role)) {
+    const isVirtualisedCollection = VIRTUALISED_COLLECTION_ROLES.has(role);
+    const childIsCollectionItem = collectionItem || isVirtualisedCollection;
+    let repeatedPatterns: ReadonlyMap<string, number> = NO_REPEATED_PATTERNS;
+    if (isVirtualisedCollection) {
       // A bounded sibling sample distinguishes repeated numbered cards from
       // ordinary choices without scanning an unbounded virtualised list twice.
+      const counts = new Map<string, number>();
+      repeatedPatterns = counts;
       for (let index = 0; index < Math.min(node.children.length, MAX_REPEATED_ITEM_SAMPLES); index += 1) {
         const child = node.children[index];
         if (child === undefined) continue;
         const pattern = repeatedCollectionPattern(child);
-        if (pattern !== null) repeatedPatterns.set(pattern, (repeatedPatterns.get(pattern) ?? 0) + 1);
+        sampledCollectionPatterns.set(child, pattern);
+        if (pattern !== null) counts.set(pattern, (counts.get(pattern) ?? 0) + 1);
       }
     }
     // Text/icon decoration inside an already focusable control cannot become a
@@ -378,16 +423,33 @@ function structureFor(nodes: readonly UiNodeSnapshot[]): StructureComputation {
     const childSignatures: string[] = [];
     let exposesFocus = node.focusable !== false;
     for (const child of node.children) {
-      const pattern = repeatedPatterns.size === 0 ? null : repeatedCollectionPattern(child);
+      const pattern = repeatedPatterns.size === 0 ? null
+        : sampledCollectionPatterns.has(child)
+          ? sampledCollectionPatterns.get(child) ?? null
+          : repeatedCollectionPattern(child);
       const childRepeated = repeatedItem || (pattern !== null && (repeatedPatterns.get(pattern) ?? 0) >= 2);
       const result = visit(child, depth + 1, childIsCollectionItem, childRepeated);
       exposesFocus ||= result.exposesFocus;
       if (node.focusable !== true || result.exposesFocus) childSignatures.push(result.signature);
       if (visitedNodes >= MAX_FINGERPRINT_NODES) { truncated = true; break; }
     }
-    const children = VIRTUALISED_COLLECTION_ROLES.has(role)
-      ? [...new Set(childSignatures)].sort().join("")
-      : childSignatures.join("");
+    // Sorting first makes duplicates adjacent, so the unique sequence is the
+    // same as the previous Set-based dedupe without hashing every signature.
+    let children: string;
+    if (isVirtualisedCollection) {
+      childSignatures.sort();
+      let joined = "";
+      let previous: string | undefined;
+      for (const childSignature of childSignatures) {
+        if (childSignature !== previous) {
+          joined += childSignature;
+          previous = childSignature;
+        }
+      }
+      children = joined;
+    } else {
+      children = childSignatures.join("");
+    }
     // The focused flag is intentionally absent: it belongs to FocusState.
     // Viewport visibility is incidental: scrolling a carousel changes which
     // cards are visible without changing their navigation identity.
@@ -531,17 +593,8 @@ function focusComputation(snapshot: StateSnapshot): {
   return focusTargetSignature(snapshot.focusedElement.value);
 }
 
-function hash32(value: string, seed: number): string {
-  let hash = seed >>> 0;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
-}
-
 function compactValue(prefix: string, signature: string): string {
-  return `${prefix}-${hash32(signature, 0x811c9dc5)}${hash32(signature, 0x9e3779b9)}-${signature.length}`;
+  return `${prefix}-${hash32(signature, HASH32_FIRST_SEED)}${hash32(signature, HASH32_SECOND_SEED)}-${signature.length}`;
 }
 
 /**

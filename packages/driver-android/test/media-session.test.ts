@@ -39,6 +39,26 @@ Sessions Stack - have 3 sessions:
     });
   });
 
+  it("returns the first active exact-package session when multiple sessions are active", () => {
+    const dump = `
+  MediaSessionRecord (pid=100, package=${TARGET}, tag=Idle)
+    active=false
+    state=PlaybackState {state=2, position=0, speed=0.0}
+  MediaSessionRecord (pid=101, package=${TARGET}, tag=Player)
+    active=true
+    state=PlaybackState {state=3, position=42, speed=1.0}
+  MediaSessionRecord (pid=102, package=${TARGET}, tag=Preview)
+    active=true
+    state=PlaybackState {state=4, position=60, speed=1.0}
+`;
+
+    expect(parseMediaSessionDump(dump, TARGET)).toEqual({
+      packageName: TARGET,
+      active: true,
+      playbackState: "playing",
+    });
+  });
+
   it("returns null when only another package owns a session", () => {
     expect(parseMediaSessionDump(`
   MediaSessionRecord (pid=111, uid=10001, userId=0, package=org.example.tv.beta, tag=Other)

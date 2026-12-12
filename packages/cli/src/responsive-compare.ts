@@ -128,7 +128,7 @@ export function renderResponsiveComparison(report: ResponsiveComparison): string
   }).join("\n");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
-    <meta name="referrer" content="no-referrer"><title>TVDoctor responsive comparison</title>
+    <meta name="referrer" content="no-referrer"><title>UIProof responsive comparison</title>
     <style>:root{font:15px system-ui,sans-serif;background:#f5f7fb;color:#17263b}body{margin:0}
     header{background:#14243d;color:white;padding:35px max(24px,calc((100vw - 1120px)/2))}
     h1{font-size:clamp(27px,4vw,41px);margin:8px 0}p{line-height:1.6}main{max-width:1120px;margin:auto;padding:25px}

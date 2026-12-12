@@ -1,6 +1,6 @@
 # Broken Android TV fixture
 
-A small original native Android TV application used only for TVDoctor's
+A small original native Android TV application used only for UIProof's
 Milestone 9 emulator gate. It has no network permission, remote assets,
 accounts, media, or destructive actions.
 

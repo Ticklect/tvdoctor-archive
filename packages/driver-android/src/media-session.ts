@@ -54,24 +54,34 @@ export function parseMediaSessionDump(
     return null;
   }
 
-  const starts = [...text.matchAll(/^[ \t]*MediaSessionRecord\b/gmu)].map((match) => match.index);
+  const recordStartPattern = /^[ \t]*MediaSessionRecord\b/gmu;
   const packageExpression = new RegExp(
     `\\b(?:package|packageName)\\s*=\\s*${escapeRegularExpression(targetPackage)}(?=[\\s,)])`,
     "u",
   );
-  const candidates: AndroidMediaSessionMetadata[] = [];
-  for (const [index, start] of starts.entries()) {
-    const end = starts[index + 1] ?? text.length;
-    if (end - start > MAX_SESSION_RECORD_CHARACTERS) continue;
-    const record = text.slice(start, end);
-    if (!packageExpression.test(record)) continue;
-    const activeMatch = /\bactive\s*=\s*(true|false)\b/iu.exec(record);
-    if (activeMatch === null) continue;
-    candidates.push({
-      packageName: targetPackage,
-      active: activeMatch[1]?.toLowerCase() === "true",
-      playbackState: playbackState(record),
-    });
+  let firstCandidate: AndroidMediaSessionMetadata | null = null;
+  let currentStart = recordStartPattern.exec(text);
+  while (currentStart !== null) {
+    const start = currentStart.index;
+    const nextStart = recordStartPattern.exec(text);
+    const end = nextStart?.index ?? text.length;
+    if (end - start <= MAX_SESSION_RECORD_CHARACTERS) {
+      const record = text.slice(start, end);
+      if (packageExpression.test(record)) {
+        const activeMatch = /\bactive\s*=\s*(true|false)\b/iu.exec(record);
+        if (activeMatch !== null) {
+          const candidate = {
+            packageName: targetPackage,
+            active: activeMatch[1]?.toLowerCase() === "true",
+            playbackState: playbackState(record),
+          };
+          if (candidate.active) return candidate;
+          firstCandidate ??= candidate;
+        }
+      }
+    }
+    if (nextStart === null) break;
+    currentStart = nextStart;
   }
-  return candidates.find((candidate) => candidate.active) ?? candidates[0] ?? null;
+  return firstCandidate;
 }

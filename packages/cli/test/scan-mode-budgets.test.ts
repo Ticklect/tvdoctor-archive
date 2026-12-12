@@ -97,6 +97,66 @@ describe("scan mode selection and resource envelopes (no real browser/scans)", (
     expect(quick.captured[0]?.outputPath).not.toBe(standard.captured[0]?.outputPath);
   });
 
+  it("routes explicit keyboard scans to web navigation with unchanged budgets", async () => {
+    const keyboard = harness();
+    expect(await keyboard.run([
+      "scan", TARGET, "--input", "keyboard", "--mode", "quick",
+      "--max-actions", "60", "--max-depth", "3",
+    ])).toBe(EXIT_CODES.success);
+    expect(keyboard.captured).toHaveLength(1);
+    expect(keyboard.captured[0]).toMatchObject({
+      target: TARGET,
+      inputMode: "keyboard",
+      mode: "quick",
+      packs: ["navigation"],
+      navigationBudgets: { maxActions: 60, maxDepth: 3 },
+      disableRepetitionCompression: true,
+    });
+    expect(keyboard.stdout()).toContain("Plan: quick mode; keyboard navigation (Tab / Shift+Tab)");
+
+    for (const args of [["scan", TARGET], ["scan", TARGET, "--input", "remote"]]) {
+      const remote = harness();
+      expect(await remote.run(args)).toBe(EXIT_CODES.success);
+      expect(remote.captured[0]?.inputMode).toBeUndefined();
+      expect(remote.stdout()).toContain("Plan: standard mode; remote navigation");
+    }
+  });
+
+  it("enables keyboard Enter/Escape exploration only when explicitly opted in", async () => {
+    const keyboard = harness();
+    expect(await keyboard.run(["scan", TARGET, "--input", "keyboard", "--keyboard-interactions"]))
+      .toBe(EXIT_CODES.success);
+    expect(keyboard.captured[0]).toMatchObject({ inputMode: "keyboard", keyboardInteractions: true });
+
+    for (const args of [
+      ["scan", TARGET, "--keyboard-interactions"],
+      ["scan", TARGET, "--input", "remote", "--keyboard-interactions"],
+      ["scan", TARGET, "--input", "keyboard", "--keyboard-interactions", "--keyboard-interactions"],
+      ["test", TARGET, "--keyboard-interactions"],
+    ]) {
+      const invalid = harness();
+      expect(await invalid.run(args)).toBe(EXIT_CODES.usageError);
+      expect(invalid.testTarget).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects unknown, missing, repeated, or non-scan keyboard flags before runtime", async () => {
+    for (const args of [
+      ["scan", TARGET, "--input"],
+      ["scan", TARGET, "--input", "--mode", "quick"],
+      ["scan", TARGET, "--input", "gamepad"],
+      ["scan", TARGET, "--input", "Keyboard"],
+      ["scan", TARGET, "--input", "keyboard", "--input", "remote"],
+      ["test", TARGET, "--input", "keyboard"],
+      ["ci", TARGET, "--input", "keyboard", "--fail-on", "never"],
+    ]) {
+      const invalid = harness();
+      expect(await invalid.run(args), args.join(" ")).toBe(EXIT_CODES.usageError);
+      expect(invalid.runtimeProbe).not.toHaveBeenCalled();
+      expect(invalid.testTarget).not.toHaveBeenCalled();
+    }
+  });
+
   it("overrides only explicitly supplied navigation ceilings, including 0-depth", async () => {
     const h = harness();
     expect(await h.run([

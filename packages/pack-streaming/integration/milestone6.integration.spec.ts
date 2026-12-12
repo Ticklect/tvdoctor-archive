@@ -256,7 +256,7 @@ function createFreshPointerProbe(
         const status = page.getByRole("status");
         const before = await status.count() === 0 ? null : normalisedText(await status.textContent());
         await control.click();
-        await expect(status).toContainText(/dialogue boost/iu);
+        await expect.poll(async () => (await status.textContent()) ?? "").toMatch(/dialogue boost/iu);
         const after = normalisedText(await status.textContent());
         if (after === null || after === before) {
           return { status: "unobservable", detail: "Pointer activation produced no bounded dialogue-boost status change." };
@@ -1858,7 +1858,7 @@ function aiTaskForIssue(
   kind: "Fix" | "Review",
   issueId: string,
 ): string {
-  const heading = `# TVDoctor ${kind} Task — ${issueId}`;
+  const heading = `# UIProof ${kind} Task — ${issueId}`;
   const start = markdown.indexOf(heading);
   if (start < 0) throw new Error(`The AI report lacked ${heading}.`);
   const end = markdown.indexOf("\n\n---\n\n", start);
@@ -2023,7 +2023,7 @@ test("M6 discovers, proves, reports, and replays the semantic streaming showcase
   });
   page.on("pageerror", (error) => { reportPageErrors.push(error.message); });
   await page.goto(pathToFileURL(bundle.reportHtml.absolutePath).href);
-  await expect(page.locator("h1")).toHaveText("TVDoctor");
+  await expect(page.locator("h1")).toHaveText("UIProof");
   await expect(page.locator("details.issue")).toHaveCount(4);
   await page.locator("details.issue").evaluateAll((elements) => {
     for (const element of elements) (element as HTMLDetailsElement).open = true;
@@ -2036,7 +2036,7 @@ test("M6 discovers, proves, reports, and replays the semantic streaming showcase
     await expect(panel, issue.id).toContainText(issue.observed);
     await expect(panel.locator("img"), `${issue.id} screenshot pair`).toHaveCount(2);
     if (issue.reproduction.status === "available") {
-      await expect(panel, issue.id).toContainText(`tvdoctor replay ${issue.id}`);
+      await expect(panel, issue.id).toContainText(`uiproof replay ${issue.id}`);
     }
   }
   await expect(page.locator("img")).toHaveCount(8);
@@ -2080,8 +2080,8 @@ test("M6 discovers, proves, reports, and replays the semantic streaming showcase
     expect(markdown).toContain(issue.id);
     expect(aiMarkdown).toContain(issue.id);
   }
-  expect((aiMarkdown.match(/^# TVDoctor Fix Task/gmu) ?? [])).toHaveLength(2);
-  expect((aiMarkdown.match(/^# TVDoctor Review Task/gmu) ?? [])).toHaveLength(2);
+  expect((aiMarkdown.match(/^# UIProof Fix Task/gmu) ?? [])).toHaveLength(2);
+  expect((aiMarkdown.match(/^# UIProof Review Task/gmu) ?? [])).toHaveLength(2);
   const textIssue = parsed.issues.find((issue) => issue.rule === "remote.reachability");
   const volumeIssue = parsed.issues.find((issue) => issue.rule === "accessibility.pointer-only-control");
   const expectedFixIds = [textIssue?.id, volumeIssue?.id]
@@ -2104,10 +2104,10 @@ test("M6 discovers, proves, reports, and replays the semantic streaming showcase
     }
     for (const evidence of issue.evidence) expect(task, evidence.summary).toContain(evidence.summary);
     if (kind === "Fix") {
-      expect(task).toContain(`tvdoctor replay ${issue.id}`);
+      expect(task).toContain(`uiproof replay ${issue.id}`);
       expect(issue.reproduction.status).toBe("available");
     } else {
-      expect(task).not.toContain(`tvdoctor replay ${issue.id}`);
+      expect(task).not.toContain(`uiproof replay ${issue.id}`);
       expect(issue.reproduction.status).toBe("unavailable");
     }
   }
@@ -2120,6 +2120,6 @@ test("M6 discovers, proves, reports, and replays the semantic streaming showcase
     expect(pointerNarrative).toMatch(/(?:remote.{0,24}unreachable|unreachable.{0,24}remote|D-pad.{0,40}(?:could not|did not))/iu);
     expect(issue.evidence.some((entry) => /before.+after|exact reset-relative|observed change/iu.test(entry.summary)))
       .toBe(true);
-    expect(aiMarkdown).toContain(`tvdoctor replay ${issue.id}`);
+    expect(aiMarkdown).toContain(`uiproof replay ${issue.id}`);
   }
 });

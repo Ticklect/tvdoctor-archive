@@ -42,30 +42,59 @@ export function compareText(left: string, right: string): number {
   return 0;
 }
 
-function comparePath(left: readonly RemoteKey[], right: readonly RemoteKey[]): number {
-  return left.length - right.length
-    || compareText(JSON.stringify(left), JSON.stringify(right));
+/**
+ * Length-first, then lexicographic by key. For equal-length paths this has
+ * the same sign as comparing JSON.stringify(left) with
+ * JSON.stringify(right): every RemoteKey is a [A-Z_] token, and all of those
+ * code units sort after the JSON quote that would follow a shorter element,
+ * so elementwise comparison decides at the same position. Avoids building
+ * two JSON strings per comparison on hot graph paths.
+ */
+export function compareRemoteKeyPaths(
+  left: readonly RemoteKey[],
+  right: readonly RemoteKey[],
+): number {
+  const lengthDifference = left.length - right.length;
+  if (lengthDifference !== 0) return lengthDifference;
+  for (let index = 0; index < left.length; index += 1) {
+    const leftKey = left[index];
+    const rightKey = right[index];
+    if (leftKey === undefined || rightKey === undefined) break;
+    const difference = compareText(leftKey, rightKey);
+    if (difference !== 0) return difference;
+  }
+  return 0;
 }
 
 export function shortestKnownPath(paths: readonly (readonly RemoteKey[])[]): readonly RemoteKey[] {
-  const candidate = [...paths].sort(comparePath)[0];
-  return candidate === undefined ? [] : [...candidate];
+  let best: readonly RemoteKey[] | undefined;
+  for (const candidate of paths) {
+    if (best === undefined || compareRemoteKeyPaths(candidate, best) < 0) best = candidate;
+  }
+  return best === undefined ? [] : [...best];
 }
 
-export function verifiedPathsToFocus(
-  result: ExplorationResult,
-  focusStateId: string,
-  fallback: readonly RemoteKey[],
-): readonly (readonly RemoteKey[])[] {
-  return [
-    fallback,
-    ...result.graph.actions
-      .filter((attempt) => (
-        attempt.toFocusStateId === focusStateId
-        && attempt.actionResult.outcome === "applied"
-      ))
-      .map((attempt) => attempt.actionSequence),
-  ];
+export function indexAppliedActions(actions: ExplorationResult["graph"]["actions"]): {
+  readonly pathsByDestination: ReadonlyMap<string, readonly RemoteKey[]>;
+  readonly keysBySource: ReadonlyMap<string, ReadonlySet<RemoteKey>>;
+} {
+  const pathsByDestination = new Map<string, readonly RemoteKey[]>();
+  const keysBySource = new Map<string, Set<RemoteKey>>();
+  for (const attempt of actions) {
+    if (attempt.actionResult.outcome !== "applied") continue;
+    if (attempt.toFocusStateId !== null) {
+      const previous = pathsByDestination.get(attempt.toFocusStateId);
+      if (previous === undefined || compareRemoteKeyPaths(attempt.actionSequence, previous) < 0) {
+        pathsByDestination.set(attempt.toFocusStateId, attempt.actionSequence);
+      }
+    }
+    if (attempt.actionResult.key === attempt.key) {
+      const keys = keysBySource.get(attempt.fromFocusStateId);
+      if (keys === undefined) keysBySource.set(attempt.fromFocusStateId, new Set([attempt.key]));
+      else keys.add(attempt.key);
+    }
+  }
+  return { pathsByDestination, keysBySource };
 }
 
 export function stableScreenKey(
@@ -95,25 +124,19 @@ function locallyCompleteFocusKeys(
   result: ExplorationResult,
   configuredActions: readonly RemoteKey[],
   focusKeyById: ReadonlyMap<string, string>,
+  keysBySource: ReadonlyMap<string, ReadonlySet<RemoteKey>>,
 ): readonly string[] {
   if (configuredActions.length === 0) return [];
   return result.graph.focus.states.flatMap((state): readonly string[] => {
-    const applied = new Set(
-      result.graph.actions
-        .filter((attempt) => (
-          attempt.fromFocusStateId === state.id
-          && attempt.actionResult.key === attempt.key
-          && attempt.actionResult.outcome === "applied"
-        ))
-        .map((attempt) => attempt.key),
-    );
-    if (!configuredActions.every((action) => applied.has(action))) return [];
+    const applied = keysBySource.get(state.id);
+    if (applied === undefined || !configuredActions.every((action) => applied.has(action))) return [];
     const key = stableFocusKey(focusKeyById, state.id);
     return key === null ? [] : [key];
   }).sort(compareText);
 }
 
 function frontierCategory(result: ExplorationResult): NavigationFrontierCategory | null {
+  if (result.termination.reason === "repetition-deferred") return "safety";
   if ((result.statistics.deferredStates ?? 0) > 0 && result.termination.complete) return "safety";
   switch (result.termination.reason) {
     case "max-actions":
@@ -138,6 +161,7 @@ export function coverageSummary(
   configuredActions: readonly RemoteKey[],
   focusKeyById: ReadonlyMap<string, string>,
   observedTransitionCount: number,
+  keysBySource: ReadonlyMap<string, ReadonlySet<RemoteKey>>,
 ): NavigationFocusGraphCoverageSummary {
   const deferredStates = result.statistics.deferredStates ?? 0;
   // Frontier exhaustion and verified navigation coverage are different facts.
@@ -152,7 +176,7 @@ export function coverageSummary(
     observedScreens: result.graph.screens.states.length,
     observedFocusTargets: result.graph.focus.states.length,
     observedTransitions: observedTransitionCount,
-    locallyCompleteFocusTargetKeys: locallyCompleteFocusKeys(result, configuredActions, focusKeyById),
+    locallyCompleteFocusTargetKeys: locallyCompleteFocusKeys(result, configuredActions, focusKeyById, keysBySource),
     frontier: {
       status: frontierExhausted ? "complete" : "deferred",
       category: frontierExhausted ? null : frontierCategory(result),
@@ -183,8 +207,12 @@ export function observedCycles(
     if (to === null) continue;
     nodeSet.add(from);
     nodeSet.add(to);
-    adjacency.set(from, [...(adjacency.get(from) ?? []), to]);
-    reverse.set(to, [...(reverse.get(to) ?? []), from]);
+    const outgoing = adjacency.get(from);
+    if (outgoing === undefined) adjacency.set(from, [to]);
+    else outgoing.push(to);
+    const incoming = reverse.get(to);
+    if (incoming === undefined) reverse.set(to, [from]);
+    else incoming.push(from);
     if (!adjacency.has(to)) adjacency.set(to, []);
     if (!reverse.has(from)) reverse.set(from, []);
   }
@@ -234,23 +262,28 @@ export function observedCycles(
     components.push(component.sort(compareText));
   }
 
-  return components.flatMap((focusTargetKeys): readonly NavigationFocusGraphCycle[] => {
-    const keySet = new Set(focusTargetKeys);
-    const transitionKeys = eligible
-      .filter((transition) => (
-        transition.toFocusTargetKey !== null
-        && keySet.has(transition.fromFocusTargetKey)
-        && keySet.has(transition.toFocusTargetKey)
-      ))
-      .map((transition) => transition.key)
-      .sort(compareText);
-    const isCycle = focusTargetKeys.length > 1 || eligible.some((transition) => (
-      transition.fromFocusTargetKey === focusTargetKeys[0]
-      && transition.toFocusTargetKey === focusTargetKeys[0]
-    ));
-    return isCycle ? [{ focusTargetKeys, transitionKeys }] : [];
-  }).sort((left, right) => compareText(
-    JSON.stringify(left.focusTargetKeys),
-    JSON.stringify(right.focusTargetKeys),
-  ));
+  const componentByKey = new Map<string, string[]>();
+  for (const component of components) {
+    for (const key of component) componentByKey.set(key, component);
+  }
+  const transitionKeysByComponent = new Map<string[], string[]>();
+  for (const transition of eligible) {
+    if (transition.toFocusTargetKey === null) continue;
+    const component = componentByKey.get(transition.fromFocusTargetKey);
+    if (component === undefined || component !== componentByKey.get(transition.toFocusTargetKey)) continue;
+    const keys = transitionKeysByComponent.get(component);
+    if (keys === undefined) transitionKeysByComponent.set(component, [transition.key]);
+    else keys.push(transition.key);
+  }
+  // Decorate-sort-undecorate: each JSON key is built once instead of on
+  // every comparison. The JSON ordering itself is preserved exactly,
+  // including its array-length behaviour.
+  const cycles = [...transitionKeysByComponent].map(([focusTargetKeys, transitionKeys]): NavigationFocusGraphCycle => {
+    // An internal edge in a singleton component is a self-loop.
+    return { focusTargetKeys, transitionKeys: transitionKeys.sort(compareText) };
+  });
+  return cycles
+    .map((cycle) => [JSON.stringify(cycle.focusTargetKeys), cycle] as const)
+    .sort((left, right) => compareText(left[0], right[0]))
+    .map(([, cycle]) => cycle);
 }

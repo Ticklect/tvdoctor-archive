@@ -114,7 +114,7 @@ test("14+ allowlisted selectors are permutation-invariant, including overflow an
   }
 });
 
-test("duplicate and 10,000-character selector values keep canonical identity and suffix distinctions", () => {
+test("duplicate and 10,000-character selector values preserve their order and suffix distinctions", () => {
   const longValue = `private-${"a".repeat(10_000)}-first`;
   const modifiedSuffix = `${longValue.slice(0, -5)}other`;
   const fixed = Array.from({ length: 15 }, (_, index) => `tab=other-${index}`);
@@ -124,7 +124,8 @@ test("duplicate and 10,000-character selector values keep canonical identity and
   const changed = `https://example.test/?${[...entries.slice(0, 2), `tab=${modifiedSuffix}`, ...fixed].join("&")}`;
 
   const identity = sanitiseSnapshotUrl(base);
-  expect(sanitiseSnapshotUrl(reversed)).toBe(identity);
+  // The relative order of repeated `tab` values is part of a route's state.
+  expect(sanitiseSnapshotUrl(reversed)).not.toBe(identity);
   expect(sanitiseSnapshotUrl(changed)).not.toBe(identity);
   expect(identity.length).toBeLessThan(700);
   expect(identity).not.toContain("private-");

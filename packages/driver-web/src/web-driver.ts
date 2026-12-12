@@ -265,6 +265,13 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
   #recordedVideoPath: string | null = null;
   #screenshotSequence = 0;
   #unusable = false;
+  #launchInProgress = false;
+  #closeGeneration = 0;
+  #closing: Promise<void> | null = null;
+  #initialResetDestination: string | null = null;
+  #preparedResetDestination: string | null = null;
+  #resetInProgress = false;
+  #operationsInProgress = 0;
 
   constructor(options: PlaywrightWebDriverOptions = {}) {
     this.#options = normaliseOptions(options);
@@ -291,37 +298,86 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
     if (app.launchUri === undefined || app.launchUri.trim().length === 0) {
       throw new Error("The Playwright web driver requires app.launchUri.");
     }
+    if (this.#launchInProgress || this.#resetInProgress || this.#closing !== null) {
+      throw new Error("A web driver lifecycle operation is already in progress.");
+    }
+    this.#launchInProgress = true;
+    this.#initialResetDestination = null;
+    this.#preparedResetDestination = null;
+    const generation = this.#closeGeneration;
+    try {
 
     await this.#closeContext();
+    this.#assertActiveLaunch(generation, options?.signal);
     this.#clearTelemetry(true);
     this.#currentApp = app;
     this.#recordedVideoPath = null;
 
+    // Browser/context creation may finish AFTER cancellation has already
+    // retired this driver. Keep unadopted resources local until the next
+    // cancellation check, so the late continuation can always dispose them.
+    let unadoptedBrowser: Browser | null = null;
+    let unadoptedContext: BrowserContext | null = null;
+    let acquiredPage: Page | null = null;
     try {
       if (this.#browser === null || !this.#browser.isConnected()) {
-        this.#browser = await chromium.launch({
+        const launched = await chromium.launch({
           ...this.#options.browserLaunchOptions,
           headless: this.#options.headless,
         });
+        unadoptedBrowser = launched;
+        this.#assertActiveLaunch(generation, options?.signal);
+        this.#browser = launched;
+        unadoptedBrowser = null;
       }
 
       if (this.#options.recordVideoDirectory !== undefined) {
         await mkdir(this.#options.recordVideoDirectory, { recursive: true });
+        this.#assertActiveLaunch(generation, options?.signal);
       }
-      this.#context = await this.#browser.newContext({
+      const browser = this.#browser;
+      if (browser === null) throw new Error("The web browser was retired during launch.");
+      const context = await browser.newContext({
         viewport: DEFAULT_VIEWPORT,
         ...this.#options.contextOptions,
         ...(this.#options.recordVideoDirectory === undefined
           ? {}
           : { recordVideo: { dir: this.#options.recordVideoDirectory } }),
       });
-      this.#page = await this.#context.newPage();
-      this.#attachPageTelemetry(this.#page);
-      await installSettleTracker(this.#page);
-      this.#page.setDefaultNavigationTimeout(this.#options.navigationTimeoutMs);
-      await this.#page.goto(app.launchUri, { waitUntil: "domcontentloaded" });
-      await waitForInitialPageSettle(this.#page, this.#options.settle);
+      unadoptedContext = context;
+      this.#assertActiveLaunch(generation, options?.signal);
+      this.#context = context;
+      unadoptedContext = null;
+      const page = await context.newPage();
+      acquiredPage = page;
+      this.#assertActiveLaunch(generation, options?.signal);
+      this.#page = page;
+      this.#attachPageTelemetry(page);
+      await installSettleTracker(page);
+      this.#assertActiveLaunch(generation, options?.signal);
+      page.setDefaultNavigationTimeout(this.#options.navigationTimeoutMs);
+      await page.goto(app.launchUri, { waitUntil: "domcontentloaded" });
+      this.#assertActiveLaunch(generation, options?.signal);
+      const settled = await waitForInitialPageSettle(page, this.#options.settle);
+      this.#assertActiveLaunch(generation, options?.signal);
+      if (settled.timedOut) {
+        throw new Error("The page did not reach the configured stability threshold after launch.");
+      }
+      const launch = new URL(app.launchUri);
+      const destination = new URL(page.url());
+      if ((launch.protocol === "http:" || launch.protocol === "https:")
+        && (destination.origin !== launch.origin || destination.username !== "" || destination.password !== "")) {
+        throw new Error("The settled launch destination is outside the authorized origin.");
+      }
+      this.#initialResetDestination = destination.href;
     } catch (error) {
+      // Retirement may have cleared #browser/#context before a pending
+      // Chromium call resolved; close those late acquisitions explicitly.
+      if (this.#unusable || generation !== this.#closeGeneration || options?.signal?.aborted === true) {
+        await acquiredPage?.close().catch(() => undefined);
+      }
+      await unadoptedContext?.close().catch(() => undefined);
+      await unadoptedBrowser?.close().catch(() => undefined);
       try {
         await this.close();
       } catch {
@@ -329,10 +385,33 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
       }
       throw error;
     }
+    } finally {
+      this.#launchInProgress = false;
+    }
     });
   }
 
+  #assertActiveLaunch(generation: number, signal?: AbortSignal): void {
+    if (this.#unusable || generation !== this.#closeGeneration || signal?.aborted === true) {
+      throw new Error("The web driver launch was cancelled or retired.");
+    }
+  }
+
   async close(): Promise<void> {
+    if (this.#closing !== null) return await this.#closing;
+    this.#closeGeneration += 1;
+    this.#initialResetDestination = null;
+    this.#preparedResetDestination = null;
+    const closing = this.#closeResources();
+    this.#closing = closing;
+    try {
+      await closing;
+    } finally {
+      if (this.#closing === closing) this.#closing = null;
+    }
+  }
+
+  async #closeResources(): Promise<void> {
     let closeFailure: unknown;
     try {
       await this.#closeContext();
@@ -372,8 +451,13 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
       };
     }
 
+    let dispatchAttempted = false;
     try {
       const baseline = await readSettleBaseline(page);
+      options?.signal?.throwIfAborted();
+      if (this.#unusable || this.#activePage() !== page) {
+        throw new Error("The web driver page changed or was retired before input dispatch.");
+      }
       // Only the key dispatch can be credited with an immediate pageerror;
       // waiting for UI settlement also runs unrelated timers/network work.
       // A failed or unsettled action is never a defect proof.
@@ -394,8 +478,12 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
       }
       if (!concurrent) this.#activeRuntimeAction = active;
       let outcome: ActionResult["outcome"] = "failed";
+      let popupOpened = false;
+      const onPopup = (): void => { popupOpened = true; };
+      page.on("popup", onPopup);
       try {
       try {
+        dispatchAttempted = true;
         await page.keyboard.press(WEB_REMOTE_KEYBOARD_MAP[key]);
       } finally {
         // Chromium can deliver pageerror events after the key is dispatched
@@ -404,7 +492,7 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
         active.dispatching = false;
       }
       const settled = await waitForPageSettle(page, baseline, this.#options.settle);
-      outcome = settled.timedOut ? "inconclusive" : "applied";
+      outcome = settled.timedOut || popupOpened ? "inconclusive" : "applied";
       const timing: ActionTiming = {
         inputSentAtMs,
         ...(settled.firstResponseAtMs === null ? {} : { firstResponseAtMs: settled.firstResponseAtMs }),
@@ -415,11 +503,14 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
         key,
         outcome,
         timing,
-        ...(settled.timedOut
+        ...(popupOpened
+          ? { failureCode: "web-popup-outside-scope" as const, message: "Input opened a page outside the active tab's scan scope." }
+          : settled.timedOut
           ? { message: "Input was delivered, but the page did not reach the configured stability threshold." }
           : {}),
       };
       } finally {
+        page.off("popup", onPopup);
         if (!concurrent && this.#activeRuntimeAction === active) {
           this.#activeRuntimeAction = null;
           if (outcome === "applied" && !active.ambiguous) {
@@ -448,9 +539,12 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
         }
       }
     } catch (error) {
+      options?.signal?.throwIfAborted();
       return {
         key,
-        outcome: "failed",
+        // A native press can reject after keydown or even after full delivery.
+        // Only failures proven to precede dispatch establish a failed input.
+        outcome: dispatchAttempted ? "inconclusive" : "failed",
         timing: { inputSentAtMs },
         message: sanitiseObservedText(errorMessage(error)),
       };
@@ -485,13 +579,19 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
 
     // Unlike network/log telemetry, snapshot identity retains only opaque,
     // allowlisted route distinctions so SPA views do not collapse together.
-    const location = availableObservation(sanitiseSnapshotUrl(page.url()));
+    const rawLocation = page.url();
+    const location = availableObservation(sanitiseSnapshotUrl(rawLocation));
     try {
       const observation = await capturePageObservation(page, this.#options.maxUiNodes, {
         maxDepth: this.#options.maxUiDepth,
         maxScannedNodeCount: this.#options.maxUiScanNodes,
         maxTextChars: this.#options.maxUiTextChars,
       });
+      // A route transition during asynchronous observation can otherwise
+      // attach the previous route to the NEXT document's UI and focus tree.
+      if (page.isClosed() || page.url() !== rawLocation) {
+        throw new Error("The page route changed during observation.");
+      }
       this.#performanceProfile.observation.browserEvaluationMs += observation.timings.browserEvaluationMs;
       this.#performanceProfile.observation.domEnumerationMs += observation.timings.domEnumerationMs;
       this.#performanceProfile.observation.semanticAnalysisMs += observation.timings.semanticAnalysisMs;
@@ -510,10 +610,13 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
         performance: availableObservation(observation.performance),
       };
     } catch (error) {
-      const reason = `Page observation failed: ${sanitiseObservedText(errorMessage(error))}`;
+      const changedRoute = page.isClosed() || page.url() !== rawLocation;
+      const reason = changedRoute
+        ? "Page route changed during observation."
+        : `Page observation failed: ${sanitiseObservedText(errorMessage(error))}`;
       return {
         capturedAt,
-        location,
+        location: changedRoute ? unavailableObservation(reason) : location,
         focusedElement: unavailableObservation(reason),
         uiTree: unavailableObservation(reason),
         uiTreeMetadata: unavailableObservation(reason),
@@ -562,8 +665,31 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
     });
   }
 
+  /** Caller must independently prove the prepared route and authenticated content.
+   * This permits a different settled relaunch destination, not a different
+   * navigation request, and never changes the clear-data destination. */
+  authorizePreparedResetDestination(expectedUrl: string): void {
+    if (this.#unusable || this.#launchInProgress || this.#resetInProgress || this.#operationsInProgress !== 0
+      || this.#closing !== null || this.#initialResetDestination === null || this.#currentApp?.launchUri === undefined) {
+      throw new Error("Prepared reset destination requires an idle launched driver.");
+    }
+    const expected = new URL(expectedUrl);
+    const launch = new URL(this.#currentApp.launchUri);
+    if ((expected.protocol !== "http:" && expected.protocol !== "https:") || expected.href !== expectedUrl
+      || expected.username !== "" || expected.password !== "" || expected.origin !== launch.origin
+      || this.#requirePage().url() !== expectedUrl) {
+      throw new Error("Prepared reset destination is not the current authorized route.");
+    }
+    this.#preparedResetDestination = expected.href;
+  }
+
   async reset(strategy: ResetStrategy, options?: DriverOperationOptions): Promise<void> {
     return await this.#runOperation(options, async () => {
+    if (this.#launchInProgress || this.#resetInProgress || this.#closing !== null) {
+      throw new Error("A web driver lifecycle operation is already in progress.");
+    }
+    this.#resetInProgress = true;
+    const generation = this.#closeGeneration;
     this.#performanceProfile.resetCount += 1;
     const profileStartedAt = performance.now();
     try {
@@ -573,16 +699,30 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
       throw new Error("The launched web app has no launch URI.");
     }
 
-    this.#clearTelemetry();
-    if (strategy === "clear-data") {
-      await this.#context?.clearCookies();
-      await page.evaluate(() => {
-        localStorage.clear();
-        sessionStorage.clear();
-      });
-    }
-
     try {
+      const launch = new URL(launchUri);
+      const originalRoute = new URL(page.url());
+      const expectedDestination = strategy === "reload" ? originalRoute.href
+        : strategy === "relaunch" ? this.#preparedResetDestination ?? this.#initialResetDestination
+        : this.#initialResetDestination;
+      if (expectedDestination === null) throw new Error("No settled launch destination is available.");
+      const webOrigin = launch.protocol === "http:" || launch.protocol === "https:";
+      if (webOrigin && strategy !== "relaunch" && originalRoute.origin !== launch.origin) {
+        throw new Error("The reset source is outside the launched origin.");
+      }
+      this.#clearTelemetry();
+      if (strategy === "clear-data") {
+        await this.#context?.clearCookies();
+        options?.signal?.throwIfAborted();
+        if (generation !== this.#closeGeneration || this.#activePage() !== page) throw new Error("Reset page was retired.");
+        await page.evaluate((expectedOrigin) => {
+          if (window.location.origin !== expectedOrigin) throw new Error("Reset storage origin changed.");
+          localStorage.clear();
+          sessionStorage.clear();
+        }, originalRoute.origin);
+      }
+      options?.signal?.throwIfAborted();
+      if (this.#unusable || generation !== this.#closeGeneration || this.#activePage() !== page) throw new Error("Reset page was retired.");
       if (strategy === "reload") {
         // Reload must retain this exact tab: creating another page would lose
         // sessionStorage and silently change the state used for replay.
@@ -593,21 +733,29 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
         await page.goto(launchUri, { waitUntil: "domcontentloaded" });
       }
       const settled = await waitForInitialPageSettle(page, this.#options.settle);
+      options?.signal?.throwIfAborted();
+      if (this.#unusable || generation !== this.#closeGeneration || this.#activePage() !== page) throw new Error("Reset page was retired.");
       if (settled.timedOut) {
         throw new Error("The page did not reach the configured stability threshold after reset.");
+      }
+      const finalRoute = new URL(page.url());
+      if ((webOrigin && finalRoute.origin !== launch.origin)
+        || finalRoute.href !== expectedDestination) {
+        throw new Error("The reset destination changed unexpectedly.");
       }
     } catch (error) {
       if (options?.signal?.aborted === true) throw options.signal.reason;
       // A navigation may have partially committed before failing. Neither a
       // fresh tab nor a second navigation can prove equivalent session state.
       // Fail closed and prohibit subsequent operations on the uncertain page.
-      this.#unusable = true;
+      if (generation === this.#closeGeneration) this.#unusable = true;
       throw new Error(
         `Web ${strategy} reset did not complete in its original tab; the driver state is unverified.`,
         { cause: error },
       );
     }
     } finally {
+      this.#resetInProgress = false;
       this.#performanceProfile.resetMs += Math.max(0, performance.now() - profileStartedAt);
     }
     });
@@ -688,7 +836,12 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
       throw new Error("Playwright web driver is unusable after cancellation or a failed reset.");
     }
     const signal = options?.signal;
-    if (signal === undefined) return await operation();
+    const trackedOperation = async (): Promise<T> => {
+      this.#operationsInProgress += 1;
+      try { return await operation(); }
+      finally { this.#operationsInProgress -= 1; }
+    };
+    if (signal === undefined) return await trackedOperation();
     if (signal.aborted) {
       await this.#retireAfterCancellation();
       throw signal.reason;
@@ -705,7 +858,17 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
       signal.addEventListener("abort", abortHandler, { once: true });
     });
     try {
-      return await Promise.race([operation(), cancelled]);
+      const result = await Promise.race([trackedOperation(), cancelled]);
+      signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      // The operation may settle before asynchronous browser retirement does.
+      // Never publish a successful or ordinary failed result after cancellation.
+      if (signal.aborted) {
+        await this.#retireAfterCancellation();
+        throw signal.reason;
+      }
+      throw error;
     } finally {
       if (abortHandler !== undefined) signal.removeEventListener("abort", abortHandler);
     }
@@ -740,6 +903,10 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
       } catch (error) {
         closeFailure = error;
       }
+      if (closeFailure !== undefined) {
+        this.#recordedVideoPath = null;
+        throw closeFailure;
+      }
       if (video !== null && this.#options.recordVideoDirectory !== undefined) {
         const finalPath = resolve(this.#options.recordVideoDirectory, "audit-session.webm");
         try {
@@ -751,7 +918,6 @@ export class PlaywrightWebDriver implements TVDoctorDriver {
           this.#recordedVideoPath = null;
         }
       }
-      if (closeFailure !== undefined) throw closeFailure;
     }
   }
 

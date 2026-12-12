@@ -636,19 +636,22 @@ describe("local developer QA dashboard", () => {
       signal = input.signal;
       return await new Promise<QaWorkflowResult>((resolveResult) => { finish = resolveResult; });
     });
-    expect((await postQa(url, csrf, request)).status).toBe(202);
-    const active = await (await fetch(`${url}/api/status`)).json() as { id: string };
-    expect((await postQa(url, csrf, request)).status).toBe(409);
-    expect((await post(url, csrf, { url: request.url, mode: "quick", input: "keyboard" })).status).toBe(409);
-    expect((await fetch(`${url}/api/scans/${active.id}/cancel`, { method: "POST",
-      headers: { Origin: url, "X-TVDoctor-CSRF": csrf },
-    })).status).toBe(202);
-    expect(signal?.aborted).toBe(true);
-    expect((await postQa(url, csrf, request)).status).toBe(409);
-    finish?.({ schemaVersion: "tvdoctor.qa/v1", source: "url", status: "INCONCLUSIVE",
-      shouldFail: true, exitCode: 3, reason: "cancelled", originalPath: null,
-      handoffPath: null, agentBriefPath: null, summaryPath: null, summary: null,
-      caveat: "Cancelled" });
+    try {
+      expect((await postQa(url, csrf, request)).status).toBe(202);
+      const active = await (await fetch(`${url}/api/status`)).json() as { id: string };
+      expect((await postQa(url, csrf, request)).status).toBe(409);
+      expect((await post(url, csrf, { url: request.url, mode: "quick", input: "keyboard" })).status).toBe(409);
+      expect((await fetch(`${url}/api/scans/${active.id}/cancel`, { method: "POST",
+        headers: { Origin: url, "X-TVDoctor-CSRF": csrf },
+      })).status).toBe(202);
+      expect(signal?.aborted).toBe(true);
+      expect((await postQa(url, csrf, request)).status).toBe(409);
+    } finally {
+      finish?.({ schemaVersion: "tvdoctor.qa/v1", source: "url", status: "INCONCLUSIVE",
+        shouldFail: true, exitCode: 3, reason: "cancelled", originalPath: null,
+        handoffPath: null, agentBriefPath: null, summaryPath: null, summary: null,
+        caveat: "Cancelled" });
+    }
     const cancelled = await waitForState(url, "cancelled");
     expect(cancelled["qa"]).toBeUndefined();
   });
@@ -732,7 +735,7 @@ describe("local developer QA dashboard", () => {
   });
 });
 
-describe("TVDoctor local UI", () => {
+describe("UIProof local UI", () => {
   it("publishes only digest-matched per-issue media and exact safe Playwright test exports", async () => {
     const reportData = exportableNavigationReport();
     let validatorError = "";
@@ -2070,11 +2073,14 @@ describe("TVDoctor local UI", () => {
     ]) {
       expect((await post(url, csrf, bad)).status).toBe(400);
     }
-    expect((await post(url, csrf, body)).status).toBe(202);
-    expect((await post(url, csrf, body)).status).toBe(409);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.recordVideo).toBe(false);
-    accept?.(SCAN_RESULT);
+    try {
+      expect((await post(url, csrf, body)).status).toBe(202);
+      expect((await post(url, csrf, body)).status).toBe(409);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.recordVideo).toBe(false);
+    } finally {
+      accept?.(SCAN_RESULT);
+    }
     const finished = await waitForState(url, "completed");
     expect(finished["reportUrl"]).toBeUndefined();
   });
@@ -2198,29 +2204,35 @@ describe("TVDoctor local UI", () => {
     let cancelled = false;
     const { csrf, url } = await newServer(async (request) => {
       request.signal.addEventListener("abort", () => { cancelled = true; }, { once: true });
-      return await new Promise<LocalUiScanOutcome>((resolve) => { accept = resolve; });
+      return await new Promise<LocalUiScanOutcome>((resolve) => {
+        accept = resolve;
+        if (cancelled) request.signal.addEventListener("abort", () => resolve({ exitCode: 3, result: null }), { once: true });
+      });
     });
     const body = { url: "https://example.test/", input: "remote", mode: "deep" };
-    expect((await post(url, csrf, body)).status).toBe(202);
-    const running = await (await fetch(`${url}/api/status`)).json() as Record<string, unknown>;
-    const id = running["id"];
-    expect(typeof id).toBe("string");
-    const cancelPath = `${url}/api/scans/${String(id)}/cancel`;
-    expect((await fetch(cancelPath, { method: "POST" })).status).toBe(403);
-    expect((await fetch(cancelPath, {
-      method: "POST", headers: { Origin: url, "X-TVDoctor-CSRF": "incorrect" },
-    })).status).toBe(403);
-    const cancelledResponse = await fetch(cancelPath, {
-      method: "POST", headers: { Origin: url, "X-TVDoctor-CSRF": csrf },
-    });
-    expect(cancelledResponse.status).toBe(202);
-    expect(cancelled).toBe(true);
-    expect(await cancelledResponse.json()).toMatchObject({ state: "cancelling" });
-    expect((await post(url, csrf, body)).status).toBe(409);
-    expect((await fetch(cancelPath, {
-      method: "POST", headers: { Origin: url, "X-TVDoctor-CSRF": csrf },
-    })).status).toBe(409);
-    accept?.({ exitCode: 3, result: null });
+    try {
+      expect((await post(url, csrf, body)).status).toBe(202);
+      const running = await (await fetch(`${url}/api/status`)).json() as Record<string, unknown>;
+      const id = running["id"];
+      expect(typeof id).toBe("string");
+      const cancelPath = `${url}/api/scans/${String(id)}/cancel`;
+      expect((await fetch(cancelPath, { method: "POST" })).status).toBe(403);
+      expect((await fetch(cancelPath, {
+        method: "POST", headers: { Origin: url, "X-TVDoctor-CSRF": "incorrect" },
+      })).status).toBe(403);
+      const cancelledResponse = await fetch(cancelPath, {
+        method: "POST", headers: { Origin: url, "X-TVDoctor-CSRF": csrf },
+      });
+      expect(cancelledResponse.status).toBe(202);
+      expect(cancelled).toBe(true);
+      expect(await cancelledResponse.json()).toMatchObject({ state: "cancelling" });
+      expect((await post(url, csrf, body)).status).toBe(409);
+      expect((await fetch(cancelPath, {
+        method: "POST", headers: { Origin: url, "X-TVDoctor-CSRF": csrf },
+      })).status).toBe(409);
+    } finally {
+      accept?.({ exitCode: 3, result: null });
+    }
     const completed = await waitForState(url, "cancelled");
     expect(completed).toMatchObject({ state: "cancelled", finishedAt: expect.any(String) });
     expect((await post(url, csrf, body)).status).toBe(202);
@@ -2254,9 +2266,11 @@ describe("TVDoctor local UI", () => {
 
   it("does not allow concurrent streaming requests to start two scans", async () => {
     let calls = 0;
-    const { csrf, url } = await newServer(async () => {
+    const { csrf, url } = await newServer(async (request) => {
       calls += 1;
-      return await new Promise<LocalUiScanOutcome>((resolve) => { void resolve; });
+      return await new Promise<LocalUiScanOutcome>((resolve) => {
+        request.signal.addEventListener("abort", () => resolve({ exitCode: 3, result: null }), { once: true });
+      });
     });
     const body = { url: "https://example.test/", input: "keyboard", mode: "quick" };
     const statuses = await Promise.all([
@@ -2266,5 +2280,30 @@ describe("TVDoctor local UI", () => {
     ]);
     expect(statuses.map((response) => response.status).sort()).toEqual([202, 409, 409]);
     expect(calls).toBe(1);
+  });
+
+  it("waits for the active scanner to finish on dashboard shutdown", async () => {
+    let release: (() => void) | undefined;
+    let aborted = false;
+    const { csrf, url } = await newServer(async (request) => {
+      request.signal.addEventListener("abort", () => { aborted = true; }, { once: true });
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { exitCode: 3, result: null };
+    });
+    expect((await post(url, csrf, { url: "https://example.test/", input: "keyboard", mode: "quick" })).status).toBe(202);
+    const active = server;
+    if (active === undefined) throw new Error("Missing test server.");
+    let closed = false;
+    const closing = active.close().then(() => { closed = true; });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(aborted).toBe(true);
+      expect(closed).toBe(false);
+    } finally {
+      release?.();
+      await closing;
+      server = undefined;
+    }
+    expect(closed).toBe(true);
   });
 });

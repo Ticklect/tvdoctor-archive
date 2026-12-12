@@ -1,0 +1,15 @@
+{
+  "name": "tvdoctor-framework-market-fixtures",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Isolated real React, Next.js, Vue, Svelte QA fixtures. Do not publish.",
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "next": "^15.5.0",
+    "vue": "^3.5.0",
+    "svelte": "^5.0.0",
+    "vite": "8.2.2"
+  }
+}

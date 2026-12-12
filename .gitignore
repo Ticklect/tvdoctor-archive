@@ -20,3 +20,9 @@ test-results/
 
 .DS_Store
 Thumbs.db
+
+# Local scan, performance and media workspaces
+/.tmp/
+/.tmp-perf/
+/brag-output-*/
+**/.generated-*/

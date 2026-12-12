@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TVDoctor Android Fixture</string>
+    <string name="app_name">UIProof Android Fixture</string>
     <string name="heading">Remote focus laboratory</string>
     <string name="instructions">Use DPAD Left and Right. Select Focus Probe to trigger the one seeded defect, or Recreate Activity to exercise same-package Activity recreation.</string>
     <string name="focus_probe">Focus Probe</string>

@@ -1,5 +1,5 @@
 /**
- * Locally executable CI example for TVDoctor's semantic baselines.
+ * Locally executable CI example for UIProof's semantic baselines.
  *
  * This script demonstrates the consumer workflow documented in
  * docs/baselines-and-ci.md: create a clean baseline, compare a regressed run,

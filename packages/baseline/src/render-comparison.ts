@@ -4,12 +4,13 @@ import type {
   BaselineScreenObservation,
   BaselineTransitionObservation,
   IssueMetadataChange,
+  FocusMetadataChange,
+  ScreenMetadataChange,
   TVDoctorBaselineComparisonV1,
   TransitionChange,
 } from "./types.js";
+import { DIRECTIONAL_KEY_SET as DIRECTIONAL_ACTIONS } from "@tvdoctor/protocol";
 import { sanitiseUntrustedText } from "./baseline.js";
-
-const DIRECTIONAL_ACTIONS: ReadonlySet<string> = new Set(["UP", "DOWN", "LEFT", "RIGHT"]);
 
 function inline(value: string): string {
   return sanitiseUntrustedText(value).replace(/\s+/gu, " ").trim().replace(/[\\`*_[\]<>|]/gu, "\\$&");
@@ -51,6 +52,16 @@ function issueMetadataLine(change: IssueMetadataChange): string {
   return `- \`${inline(change.id)}\` — ${inline(change.before.severity)} / ${inline(change.before.confidence)} → ${inline(change.after.severity)} / ${inline(change.after.confidence)} (${flags.join(", ")})`;
 }
 
+function screenMetadataLine(change: ScreenMetadataChange): string {
+  return `- \`${inline(change.key)}\` — ${change.before.label === null ? "(none)" : inline(change.before.label)} → ${change.after.label === null ? "(none)" : inline(change.after.label)}`;
+}
+
+function focusMetadataLine(change: FocusMetadataChange): string {
+  const display = (role: string | null, name: string | null) => [role, name]
+    .map((entry) => entry === null ? "(none)" : inline(entry)).join(" · ");
+  return `- \`${inline(change.screenKey)}/${inline(change.key)}\` — ${display(change.before.role, change.before.name)} → ${display(change.after.role, change.after.name)} (${change.roleChanged ? "role changed" : "name changed"})`;
+}
+
 function section(title: string, lines: readonly string[]): string {
   return `### ${title}\n\n${lines.length === 0 ? "None." : lines.join("\n")}`;
 }
@@ -60,7 +71,7 @@ export function renderComparisonMarkdown(comparison: TVDoctorBaselineComparisonV
   const directional = comparison.changes.transitionsChanged.filter((change) => DIRECTIONAL_ACTIONS.has(change.before.action) || DIRECTIONAL_ACTIONS.has(change.after.action));
   const otherChanged = comparison.changes.transitionsChanged.filter((change) => !directional.includes(change));
   const blockers = comparison.blockers.map((blocker) => `- **${inline(blocker.code)}** — ${inline(blocker.detail)}`);
-  return `# TVDoctor Baseline Comparison
+  return `# UIProof Baseline Comparison
 
 - Status: **${comparison.status.toUpperCase()}**
 - Baseline run: \`${inline(comparison.baselineRunId)}\`
@@ -93,6 +104,10 @@ ${section("Removed screens", comparison.changes.screensRemoved.map(screenLine))}
 ${section("New focus targets", comparison.changes.focusAdded.map(focusLine))}
 
 ${section("Removed focus targets", comparison.changes.focusRemoved.map(focusLine))}
+
+${section("Changed screen labels (review)", comparison.changes.screenMetadataChanges.map(screenMetadataLine))}
+
+${section("Changed focus accessibility metadata", comparison.changes.focusMetadataChanges.map(focusMetadataLine))}
 
 ${section("Added transitions", comparison.changes.transitionsAdded.map(transitionLine))}
 

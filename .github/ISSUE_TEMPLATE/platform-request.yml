@@ -1,5 +1,5 @@
 name: Platform request
-description: Tell us which TV platform would make TVDoctor useful to your team.
+description: Tell us which TV platform would make UIProof useful to your team.
 title: "[Platform]: "
 labels:
   - platform-request
@@ -8,7 +8,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        This form measures real demand before TVDoctor invests in another device driver. Do not include credentials, private app links, customer data, or proprietary artifacts.
+        This form measures real demand before UIProof invests in another device driver. Do not include credentials, private app links, customer data, or proprietary artifacts.
 
   - type: dropdown
     id: platform
@@ -51,7 +51,7 @@ body:
     id: pain
     attributes:
       label: Current testing pain
-      description: Which repeated manual work, missed defect, or release blocker should TVDoctor reduce?
+      description: Which repeated manual work, missed defect, or release blocker should UIProof reduce?
     validations:
       required: true
 

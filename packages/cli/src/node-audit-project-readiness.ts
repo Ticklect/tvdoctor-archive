@@ -19,6 +19,11 @@ export type ProjectAuthReadyPage =
   Pick<ReturnType<PlaywrightWebDriver["getPage"]>, "url" | "getByRole">;
 
 const ROLE_SET: ReadonlySet<string> = new Set(["heading", "region", "button"]);
+const JOURNEY_ROLE_SET: ReadonlySet<string> = new Set([...ROLE_SET, "dialog", "alertdialog", "tabpanel"]);
+export interface PreparedJourneyMarker {
+  readonly role: ProjectAuthReadyAssertion["role"] | "dialog" | "alertdialog" | "tabpanel";
+  readonly name: string;
+}
 const OBSERVATION_INTERVAL_MS = 150;
 const MAX_HYDRATION_WAIT_MS = 2_000;
 const MAX_AUTHORED_WAIT_MS = 30_000;
@@ -70,9 +75,26 @@ export async function validateProjectAuthReady(
   page: ProjectAuthReadyPage,
   assertion: ProjectAuthReadyAssertion,
 ): Promise<boolean> {
+  return await validateReady(page, assertion, ROLE_SET);
+}
+
+/** Journey assertions also permit explicit dialog and tabpanel markers.
+ * This does not broaden the project manifest authentication policy. */
+export async function validatePreparedJourneyReady(
+  page: ProjectAuthReadyPage,
+  assertion: Omit<ProjectAuthReadyAssertion, "role"> & PreparedJourneyMarker,
+): Promise<boolean> {
+  return await validateReady(page, assertion, JOURNEY_ROLE_SET);
+}
+
+async function validateReady(
+  page: ProjectAuthReadyPage,
+  assertion: Omit<ProjectAuthReadyAssertion, "role"> & PreparedJourneyMarker,
+  allowedRoles: ReadonlySet<string>,
+): Promise<boolean> {
   try {
     if (assertion === null || typeof assertion !== "object"
-      || !ROLE_SET.has(assertion.role) || !validName(assertion.name)) return false;
+      || !allowedRoles.has(assertion.role) || !validName(assertion.name)) return false;
     if (assertion.authoredWaitMs !== undefined
       && (!Number.isSafeInteger(assertion.authoredWaitMs)
         || assertion.authoredWaitMs < MAX_HYDRATION_WAIT_MS

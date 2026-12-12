@@ -96,7 +96,7 @@ export function renderSpaJourneyGraph(result: SpaJourneyResult): string {
     : result.terminationReasons.map((reason) => escapeHtml(reason.slice(0, 80))).join(", ");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-  <title>TVDoctor SPA journey graph</title><style>
+  <title>UIProof SPA journey graph</title><style>
   :root{font:14px system-ui,-apple-system,Segoe UI,sans-serif;background:#f4f7fb;color:#142641}
   *{box-sizing:border-box}body{margin:0}header{background:#11243e;color:white;padding:34px max(22px,calc((100vw - 1050px)/2))}
   h1{font-size:clamp(28px,4vw,42px);margin:10px 0}header p{max-width:810px;line-height:1.65;color:#cdd8e8}

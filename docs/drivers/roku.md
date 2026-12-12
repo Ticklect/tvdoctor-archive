@@ -1,6 +1,6 @@
 # Roku driver qualification
 
-TVDoctor contains an **unvalidated** `@tvdoctor/driver-roku` contributor adapter
+UIProof contains an **unvalidated** `@tvdoctor/driver-roku` contributor adapter
 for Roku's first-party WebDriver. It is not exposed as a supported CLI surface and
 does not establish Roku compatibility by itself.
 
@@ -17,7 +17,7 @@ forwards commands to the selected Roku device.
   equivalent key;
 - app launch by Roku channel ID;
 - active focus observation;
-- bounded screen-source parsing into TVDoctor's platform-neutral UI tree;
+- bounded screen-source parsing into UIProof's platform-neutral UI tree;
 - current-app identity;
 - relaunch reset; and
 - bounded local HTTP transport with explicit command failures.

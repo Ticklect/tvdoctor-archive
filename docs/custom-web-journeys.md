@@ -6,7 +6,7 @@ preparation before the selected audit packs and preserves the resulting browser
 storage in every isolated audit and evidence session.
 
 A journey is **preparation**, not a manually authored navigation test. Keep it to
-the minimum deterministic setup needed to reach the surface under test; TVDoctor
+the minimum deterministic setup needed to reach the surface under test; UIProof
 should still discover the application navigation graph itself after preparation.
 
 Create a JSON file that contains only remote keys, environment-variable names,
@@ -32,7 +32,7 @@ Set the values outside the file and run the audit:
 ```sh
 export TVDOCTOR_JOURNEY_EMAIL='tv-test@example.test'
 export TVDOCTOR_JOURNEY_PASSWORD='use-a-secret-store-in-ci'
-tvdoctor test https://example.test/tv --journey journey.json
+uiproof test https://example.test/tv --journey journey.json
 ```
 
 On PowerShell, set the variables for the current process with
@@ -52,7 +52,7 @@ characters per environment value, and 1,024 sensitive characters in total.
 Those inputs and time are added to the report's effective runtime budgets. The
 journey cannot be combined with `--startup-actions`.
 
-TVDoctor never writes environment values or their lengths to its report or
+UIProof never writes environment values or their lengths to its report or
 stage ledger. The ledger records only that an environment-backed input occurred.
 The report stores the journey name and a canonical SHA-256 fingerprint. Names,
 expected focus labels, screenshots, UI snapshots, URLs, and page content are
@@ -60,9 +60,9 @@ ordinary report evidence, so do not put secrets in them and use a dedicated test
 account whose visible identity is safe to capture.
 
 Replay is bound to preparation state. When the original report contains a
-journey fingerprint, `tvdoctor replay` requires `--journey` and rejects a
+journey fingerprint, `uiproof replay` requires `--journey` and rejects a
 missing or different file before creating a browser driver:
 
 ```sh
-tvdoctor replay ISSUE_ID --report Tests/run/report.json --journey journey.json
+uiproof replay ISSUE_ID --report Tests/run/report.json --journey journey.json
 ```

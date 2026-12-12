@@ -73,6 +73,7 @@ export function safeKeyboardDriver(driver: TVDoctorDriver): TVDoctorDriver {
       if (key === "SELECT" || key === "BACK") {
         options?.signal?.throwIfAborted();
         const current = await driver.snapshot(options);
+        options?.signal?.throwIfAborted();
         const eligible = keyboardActionsForState(current);
         if (!eligible.includes(key)) return {
           key, outcome: "unsupported", timing: { inputSentAtMs: Date.now() },

@@ -9,7 +9,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $cliPackage = Get-Content -LiteralPath (Join-Path $repoRoot "packages\cli\package.json") -Raw | ConvertFrom-Json
 $expectedVersion = [string]$cliPackage.version
 if ([string]::IsNullOrWhiteSpace($Bundle)) {
-  $Bundle = "artifacts/github-release/TVDoctor-v$expectedVersion-windows.zip"
+  $Bundle = "artifacts/github-release/UIProof-v$expectedVersion-windows.zip"
 }
 $bundlePath = if ([IO.Path]::IsPathRooted($Bundle)) { $Bundle } else { Join-Path $repoRoot $Bundle }
 if (-not (Test-Path -LiteralPath $bundlePath -PathType Leaf)) {
@@ -65,7 +65,7 @@ if ($releaseRoots.Count -ne 1 -or -not $releaseRoots[0].PSIsContainer) {
   throw "Release ZIP must contain exactly one root directory."
 }
 $releaseRoot = $releaseRoots[0]
-$standardName = "TVDoctor-v$expectedVersion-windows"
+$standardName = "UIProof-v$expectedVersion-windows"
 $isRehearsal = $releaseRoot.Name -eq "$standardName-rehearsal"
 if (-not $isRehearsal -and $releaseRoot.Name -ne $standardName) {
   throw "Unexpected release ZIP root directory: $($releaseRoot.Name)"
@@ -140,9 +140,9 @@ function Invoke-OfflineInstall {
 
 Invoke-OfflineInstall
 
-$tvdoctor = Join-Path $commandDirectory "tvdoctor.cmd"
+$tvdoctor = Join-Path $commandDirectory "uiproof.cmd"
 if (-not (Test-Path -LiteralPath $tvdoctor -PathType Leaf)) {
-  throw "Release installer did not create the TVDoctor command."
+  throw "Release installer did not create the UIProof command."
 }
 $sentinelPath = Join-Path $installRoot ".tvdoctor-install.json"
 $sentinel = Get-Content -LiteralPath $sentinelPath -Raw | ConvertFrom-Json
@@ -156,33 +156,33 @@ if ([string]$sentinel.installRoot -ne [IO.Path]::GetFullPath($installRoot) -or
 
 Invoke-OfflineInstall
 if (-not (Test-Path -LiteralPath $tvdoctor -PathType Leaf)) {
-  throw "Release reinstall did not preserve a working TVDoctor launcher."
+  throw "Release reinstall did not preserve a working UIProof launcher."
 }
 
 $version = (& $tvdoctor --version).Trim()
-if ($LASTEXITCODE -ne 0 -or $version -ne "tvdoctor $expectedVersion") {
-  throw "Unexpected installed TVDoctor version: $version"
+if ($LASTEXITCODE -ne 0 -or $version -ne "uiproof $expectedVersion") {
+  throw "Unexpected installed UIProof version: $version"
 }
 
 & $tvdoctor --help *> $null
 if ($LASTEXITCODE -ne 0) {
-  throw "Installed TVDoctor help command failed."
+  throw "Installed UIProof help command failed."
 }
 
-$setupHelp = (& $tvdoctor setup --help | Out-String)
-if ($LASTEXITCODE -ne 0 -or $setupHelp -notlike "*matched to this TVDoctor version*") {
-  throw "Installed TVDoctor setup help command failed."
+$setupHelp = (& $uiproof setup --help | Out-String)
+if ($LASTEXITCODE -ne 0 -or $setupHelp -notlike "*matched to this UIProof version*") {
+  throw "Installed UIProof setup help command failed."
 }
 
-$doctor = (& $tvdoctor doctor | Out-String)
-if ($LASTEXITCODE -ne 0 -or $doctor -notlike "*TVDoctor environment diagnosis*") {
-  throw "Installed TVDoctor doctor command failed."
+$doctor = (& $uiproof doctor | Out-String)
+if ($LASTEXITCODE -ne 0 -or $doctor -notlike "*UIProof environment diagnosis*") {
+  throw "Installed UIProof doctor command failed."
 }
 
 $demoOutput = Join-Path $root "demo-report"
 $demo = (& $tvdoctor demo --output $demoOutput | Out-String)
 if ($LASTEXITCODE -ne 0 -or $demo -notlike "*Demo VERIFIED*" -or $demo -notlike "*Replay: REPRODUCED*") {
-  throw "Installed TVDoctor deterministic demo failed."
+  throw "Installed UIProof deterministic demo failed."
 }
 $demoReportPath = Join-Path $demoOutput "report.json"
 $demoInventoryPath = Join-Path $demoOutput "inventory.json"
@@ -195,22 +195,23 @@ $seededIssue = $demoReport.issues | Where-Object {
   $_.transition.observedElement -eq "hero-watch"
 } | Select-Object -First 1
 if ($null -eq $seededIssue) {
-  throw "Installed TVDoctor demo report is missing its seeded navigation finding."
+  throw "Installed UIProof demo report is missing its seeded navigation finding."
 }
 $savedReplay = (& $tvdoctor replay ([string]$seededIssue.id) --report $demoReportPath | Out-String)
 if ($LASTEXITCODE -ne 1 -or $savedReplay -notlike "*Replay classification REPRODUCED*") {
-  throw "Installed TVDoctor saved replay did not reproduce the demo finding."
+  throw "Installed UIProof saved replay did not reproduce the demo finding."
 }
 
 $baselinePath = Join-Path $root "demo-baseline.json"
 $comparisonPath = Join-Path $root "demo-comparison.json"
 $baselineCreate = (& $tvdoctor baseline create --report $demoReportPath --inventory $demoInventoryPath --output $baselinePath | Out-String)
 if ($LASTEXITCODE -ne 0 -or $baselineCreate -notlike "*Baseline created from*") {
-  throw "Installed TVDoctor baseline create failed."
+  throw "Installed UIProof baseline create failed."
 }
 $baselineCompare = (& $tvdoctor baseline compare --baseline $baselinePath --report $demoReportPath --inventory $demoInventoryPath --output $comparisonPath | Out-String)
-if ($LASTEXITCODE -ne 0 -or $baselineCompare -notlike "*Baseline result: IDENTICAL*") {
-  throw "Installed TVDoctor baseline compare failed."
+if ($LASTEXITCODE -ne 1 -or $baselineCompare -notlike "*Baseline result: FAILED-CLOSED*" -or
+    (Get-Content -LiteralPath $comparisonPath -Raw | ConvertFrom-Json).blockers.code -notcontains "baseline-run-reused") {
+  throw "Installed UIProof baseline compare did not reject the reused run."
 }
 
 $unrelatedCommandFile = Join-Path $commandDirectory "keep.txt"
@@ -221,7 +222,7 @@ if ($LASTEXITCODE -ne 0) {
   throw "Release uninstaller failed."
 }
 if ((Test-Path -LiteralPath $installRoot) -or (Test-Path -LiteralPath $tvdoctor)) {
-  throw "Release uninstaller left TVDoctor installation files behind."
+  throw "Release uninstaller left UIProof installation files behind."
 }
 if (-not (Test-Path -LiteralPath $unrelatedCommandFile -PathType Leaf)) {
   throw "Release uninstaller removed an unrelated file from the launcher directory."

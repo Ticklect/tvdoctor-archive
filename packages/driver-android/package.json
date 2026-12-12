@@ -2,7 +2,7 @@
   "name": "@tvdoctor/driver-android",
   "version": "0.1.0",
   
-  "description": "Experimental persistent-observer Android TV driver for TVDoctor.",
+  "description": "Experimental persistent-observer Android TV driver for UIProof.",
   "keywords": [
     "tvdoctor",
     "android-tv",
@@ -12,13 +12,13 @@
     "remote-control"
   ],
   "license": "AGPL-3.0-only",
-  "homepage": "https://github.com/Ticklect/tvdoctor#readme",
+  "homepage": "https://github.com/Ticklect/UIProof#readme",
   "bugs": {
-    "url": "https://github.com/Ticklect/tvdoctor/issues"
+    "url": "https://github.com/Ticklect/UIProof/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Ticklect/tvdoctor.git",
+    "url": "git+https://github.com/Ticklect/UIProof.git",
     "directory": "packages/driver-android"
   },
   "publishConfig": {

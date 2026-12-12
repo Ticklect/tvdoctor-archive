@@ -1,0 +1,150 @@
+# Copy into .github/workflows/ in this UIProof SOURCE checkout.
+#
+# Two separate manual invocations, across an actual code repair:
+#  1. Select 'capture' on broken baseline commit. It may correctly exit 1.
+#     The tvdoctor-qa-original artifact is still saved. Record that run ID.
+#  2. After changing the app and pushing the repair, select 'verify' at the
+#     repaired commit, entering the original CAPTURE run ID. It downloads the
+#     immutable original artifact, then independently replays original defects.
+#
+# The bundled intentionally broken sample may remain REPRODUCED; do not claim
+# FIXED until UIProof's independent original-evidence verifier returns 0.
+# This is a source-only example, not a published package workflow.
+# Original and verification artifacts may contain private rendered app data.
+# Use only an isolated, authorised test app; restrict artifact access.
+name: UIProof QA original and independent post-repair verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Capture original issues or independently verify saved issues after repair
+        required: true
+        type: choice
+        default: capture
+        options:
+          - capture
+          - verify
+      original_run_id:
+        description: Capture workflow run ID required only for verify
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read  # Download an artifact from a previous run of this repository.
+
+jobs:
+  independent-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      FORCE_COLOR: "0"
+      TVDOCTOR_TARGET: http://127.0.0.1:4173/
+    steps:
+      - name: Checkout current application and source CLI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build CLI and local app
+        run: npm run build
+
+      - name: Install matching Chromium
+        run: npx playwright install chromium --with-deps
+
+      - name: Start local web app and probe readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run dev --workspace @tvdoctor/broken-streaming-web -- --port 4173 --strictPort > "$RUNNER_TEMP/tvdoctor-qa-app.log" 2>&1 &
+          ready=false
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --output /dev/null --max-time 2 "$TVDOCTOR_TARGET"; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != "true" ]]; then
+            echo "The local QA target failed readiness checks." >&2
+            exit 4
+          fi
+
+      - name: Phase 1 — capture original, immutable QA evidence
+        if: ${{ inputs.phase == 'capture' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tvdoctor-qa-ci.mjs \
+            --target "$TVDOCTOR_TARGET" \
+            --output "$RUNNER_TEMP/tvdoctor-qa-original"
+
+      - name: Upload original QA bundle even when original defects fail CI
+        if: ${{ always() && inputs.phase == 'capture' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-qa-original
+          path: ${{ runner.temp }}/tvdoctor-qa-original/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Validate original capture run ID
+        if: ${{ inputs.phase == 'verify' }}
+        env:
+          ORIGINAL_RUN_ID: ${{ inputs.original_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$ORIGINAL_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]] || [[ "$ORIGINAL_RUN_ID" == "$GITHUB_RUN_ID" ]]; then
+            echo "Provide the original completed capture run ID, not the current run." >&2
+            exit 2
+          fi
+
+      - name: Download unchanged original QA from the capture run
+        if: ${{ inputs.phase == 'verify' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tvdoctor-qa-original
+          run-id: ${{ inputs.original_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: ${{ runner.temp }}/tvdoctor-qa-original/
+
+      - name: Phase 2 — independently verify original issues after repair
+        if: ${{ inputs.phase == 'verify' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tvdoctor-qa-verify-ci.mjs \
+            --original "$RUNNER_TEMP/tvdoctor-qa-original" \
+            --target "$TVDOCTOR_TARGET" \
+            --output "$RUNNER_TEMP/tvdoctor-qa-verification"
+
+      - name: Upload unchanged downloaded original bundle for comparison
+        if: ${{ always() && inputs.phase == 'verify' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-qa-original-retained
+          path: ${{ runner.temp }}/tvdoctor-qa-original/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload new independent verification results even after failure
+        if: ${{ always() && inputs.phase == 'verify' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tvdoctor-qa-verification
+          path: ${{ runner.temp }}/tvdoctor-qa-verification/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,4 +1,5 @@
 import type { DriverOperationOptions, StateSnapshot, TVDoctorDriver } from "@tvdoctor/protocol";
+import { hasUsableNavigationObservation } from "./action-settling.js";
 import { PreparedStateDivergenceError } from "./errors.js";
 import { computeSnapshotFingerprint, createExplorationCoverageRecorder, type ComputedSnapshotFingerprint } from "./fingerprint.js";
 import type {
@@ -6,9 +7,10 @@ import type {
   ExplorationResult,
   ExplorationTermination,
 } from "./explorer-contracts.js";
-import { createExplorerActionHooks, executeExplorerAction } from "./explorer-actions.js";
+import { createExplorerActionHooks, createVerifiedActionExecutor } from "./explorer-actions.js";
 import {
   annotateFrontierTermination,
+  enqueueFrontier,
   scheduleDestinationFrontier,
   scheduleFrontierContinuation,
   takePreferredFrontierWithCount,
@@ -265,6 +267,9 @@ export async function explore(
     return finish(incomplete("restoration-failed"));
   }
 
+  if (!hasUsableNavigationObservation(initialSnapshot)) {
+    return finish(incomplete("settling-exhausted", "Initial navigation observation unavailable."));
+  }
   const initialFingerprint = fingerprintSnapshot(initialSnapshot);
   const initialRepetitionGroup = measureSynchronous(
     "graphBookkeepingMs",
@@ -276,6 +281,8 @@ export async function explore(
     const group = repetitionGroups.get(initialRepetitionGroup);
     if (group !== undefined) group.expandedRepresentatives += 1;
   }
+  // A singleton frontier is already ordered for either strategy.
+  const priorityOrder = frontierStrategy === "priority" ? actionRank : undefined;
   const frontier: QueueEntry[] = [{
     state: initial.state,
     sequence: [],
@@ -339,6 +346,8 @@ export async function explore(
     settling: replaySettling,
     rootRestore: restoreFromRoot,
     workBudgetTermination,
+    ...(options.directionalReplayHints === undefined ? {} : { directionalReplayHints: options.directionalReplayHints }),
+    remainingPhysicalActions: () => budgets.maxActions - physicalActions,
     withinDurationBudget,
     signalAborted,
     fingerprintSnapshot,
@@ -363,9 +372,18 @@ export async function explore(
       restorationFallbacks += 1;
     },
     onDiagnostic: (diagnostic) => { restorationDiagnostics.record(diagnostic); },
+    shouldCollectDiagnosticDetails: () => restorationDiagnostics.attempts < MAX_RESTORATION_DIAGNOSTICS,
   });
   restorationCycleCount = localRestorer.cycleCount;
-  const restore = localRestorer.restore;
+  const executeAction = createVerifiedActionExecutor({
+    driver: measuredDriver, settling, withinDurationBudget, signalAborted, workBudgetTermination,
+    allowUnsettledActions: options.allowUnsettledActions === true,
+    continueAfterVerifiedReplayDivergence: options.continueAfterVerifiedReplayDivergence === true,
+    clearLiveState: localRestorer.clearLive, restore: localRestorer.restore,
+    onSettlingObservation: recordSettlingObservation,
+    observeSnapshot: (snapshot) => coverage.observe(snapshot),
+    recordAttempt: () => { physicalActions += 1; explorationActions += 1; },
+  });
 
   let termination: ExplorationTermination | null = null;
   let skippedRestoration: ExplorationTermination | null = null;
@@ -389,7 +407,7 @@ export async function explore(
       frontierStrategy,
       actionRank,
       restorationMode === "root-only" || !opportunisticFrontier
-        ? null : localRestorer.liveIdentity(),
+        ? null : localRestorer.liveIdentity(), frontierStrategy === "priority",
     ));
     pendingStates = selected.pendingStates;
     const entry = selected.entry;
@@ -413,46 +431,27 @@ export async function explore(
     }
     for (const [stateActionIndex, key] of stateActionOrder.entries()) {
       activeRemainingActions = stateActionOrder.length - stateActionIndex;
-      const beforeActionBudget = workBudgetTermination();
-      if (beforeActionBudget !== null) {
-        termination = beforeActionBudget;
-        break exploration;
-      }
-
-      const restored = await restore(entry);
-      if (restored.status === "ok") coverage.observe(restored.snapshot);
-      if (restored.status === "stop") {
-        termination = restored.termination;
-        break exploration;
-      }
-      if (restored.status === "skip") {
-        skippedRestoration ??= restored.termination;
+      const actionExecution = await executeAction(entry, key);
+      if (actionExecution.status === "deferred-state" || actionExecution.status === "deferred-action") {
+        const stateDeferred = actionExecution.status === "deferred-state";
+        skippedRestoration ??= actionExecution.termination;
         unrestorableFrontier.push({
           ...entry,
-          remainingActions: stateActionOrder.slice(stateActionIndex),
+          remainingActions: stateDeferred ? stateActionOrder.slice(stateActionIndex) : [key],
         });
+        const remainingSiblings = stateDeferred ? [] : stateActionOrder.slice(stateActionIndex + 1);
+        if (remainingSiblings.length > 0) {
+          enqueueFrontier(frontier, {
+            ...entry,
+            remainingActions: remainingSiblings,
+            insertionOrder: frontierInsertionSequence,
+          }, priorityOrder);
+          frontierInsertionSequence += 1;
+          maximumQueueSize = Math.max(maximumQueueSize, frontier.length);
+          pendingStates = frontier.length;
+        }
         break;
       }
-
-      const afterRestoreBudget = workBudgetTermination();
-      if (afterRestoreBudget !== null) {
-        termination = afterRestoreBudget;
-        break exploration;
-      }
-
-      const actionSequence = sequenceWith(entry.sequence, key);
-      physicalActions += 1;
-      explorationActions += 1;
-      const actionExecution = await executeExplorerAction({
-        driver: measuredDriver,
-        key,
-        settling,
-        allowUnsettledActions: options.allowUnsettledActions === true,
-        withinDurationBudget,
-        signalAborted,
-        clearLiveState: localRestorer.clearLive,
-        onSettlingObservation: recordSettlingObservation,
-      });
       if (actionExecution.status === "stop") {
         termination = actionExecution.termination;
         break exploration;
@@ -461,11 +460,12 @@ export async function explore(
         publishProgress();
         continue;
       }
-      const actionObservation = actionExecution.observation;
+      const actionSequence = sequenceWith(entry.sequence, key);
+      const { observation: actionObservation, beforeSnapshot } = actionExecution;
       coverage.observe(actionObservation.snapshot);
       coverage.recordAction(key, actionObservation.actionResult.outcome);
       const observedHookTermination = await actionHooks.onActionObserved(
-        entry, key, restored.snapshot, actionObservation.snapshot, signalAborted,
+        entry, key, beforeSnapshot, actionObservation.snapshot, signalAborted,
       );
       if (observedHookTermination !== null) {
         termination = observedHookTermination;
@@ -510,7 +510,7 @@ export async function explore(
           key,
           actionSequence,
           actionResult: actionObservation.actionResult,
-          beforeSnapshot: restored.snapshot,
+          beforeSnapshot,
           afterSnapshot: actionObservation.snapshot,
           observedFingerprint: observedFingerprint.fingerprint,
         });
@@ -536,16 +536,17 @@ export async function explore(
         id: attemptId,
         fromScreenStateId: entry.state.screenStateId,
         fromFocusStateId: entry.state.id,
-        toScreenStateId: destination.state.screenStateId,
-        toFocusStateId: destination.state.id,
+        toScreenStateId: compressedDestination === undefined ? destination.state.screenStateId : null,
+        toFocusStateId: compressedDestination === undefined ? destination.state.id : null,
         key,
         actionSequence,
         actionResult: actionObservation.actionResult,
-        beforeSnapshot: restored.snapshot,
+        beforeSnapshot,
         afterSnapshot: actionObservation.snapshot,
         observedFingerprint: observedFingerprint.fingerprint,
       });
-      if (entry.state.screenStateId === destination.state.screenStateId) {
+      // A representative is not an observed destination for this action.
+      if (compressedDestination === undefined && entry.state.screenStateId === destination.state.screenStateId) {
         focusTransitions.push({
           id: id("focus-transition", focusTransitions.length + 1),
           screenStateId: entry.state.screenStateId,
@@ -556,7 +557,7 @@ export async function explore(
           actionResult: actionObservation.actionResult,
           attemptId,
         });
-      } else {
+      } else if (compressedDestination === undefined) {
         screenTransitions.push({
           id: id("screen-transition", screenTransitions.length + 1),
           fromScreenStateId: entry.state.screenStateId,
@@ -572,19 +573,17 @@ export async function explore(
 
       const replayable = actionObservation.actionResult.key === key
         && actionObservation.actionResult.outcome === "applied";
-      if (replayable
-        && expandable
-        && compressedDestination === undefined) {
+      if (options.directionalReplayHints !== undefined || (replayable && expandable && compressedDestination === undefined)) {
         localRestorer.recordEdge({
           fromIdentity: entry.state.identity,
           toIdentity: observedFingerprint.stateIdentity,
           key,
-          expandable: true,
+          expandable: replayable && expandable && compressedDestination === undefined,
         });
       }
       if (replayable && expandable) {
         const scheduled = scheduleDestinationFrontier({
-          frontier, state: destination.state, sequence: actionSequence,
+          frontier, priorityOrder, state: destination.state, sequence: actionSequence,
           checkpoints: [...entry.checkpoints, observedFingerprint.stateIdentity],
           insertionOrder: frontierInsertionSequence,
           repetitionGroup: destination.state.repetitionGroup === null
@@ -598,7 +597,7 @@ export async function explore(
         pendingStates = scheduled.queueSize;
       }
       const continuation = scheduleFrontierContinuation({
-        frontier, entry, stateActionOrder, stateActionIndex,
+        frontier, priorityOrder, entry, stateActionOrder, stateActionIndex,
         insertionOrder: frontierInsertionSequence,
         restorationEnabled: restorationMode !== "root-only" && opportunisticFrontier,
         replayable, expandable, observedIdentity: observedFingerprint.stateIdentity,
@@ -637,7 +636,9 @@ export async function explore(
           "settling-exhausted",
           `${String(unsettledActions)} action outcome(s) remained unobserved after tolerated transient observation loss.`,
         )
-        : COMPLETE_TERMINATION);
+        : deferredStates > 0
+          ? incomplete("repetition-deferred", `${String(deferredStates)} reachable state(s) were deferred by the repetition policy.`)
+          : COMPLETE_TERMINATION);
   }
   termination = annotateFrontierTermination(
     termination, [...frontier, ...unrestorableFrontier],

@@ -1,140 +1,115 @@
 import {
-  createStartupBlockerFinding,
-  diagnoseKeyboardNavigation,
-  diagnoseNavigation,
-  explore,
-  prepareStartup,
-  type ExplorationResult,
-  type ExplorationRestorationMode,
-  type NavigationDiagnosticFinding,
-  type StartupPreparationResult,
+createStartupBlockerFinding,
+diagnoseKeyboardNavigation,
+diagnoseNavigation,
+EXPLORATION_BUDGET_PROFILES,
+explore,
+prepareStartup,
+type ExplorationRestorationMode,
+type ExplorationResult,
+type NavigationDiagnosticFinding,
+type StartupPreparationResult,
 } from "@tvdoctor/core";
 import type {
-  PlaywrightWebDriver,
-  WebDriverPerformanceProfile,
+PlaywrightWebDriver,
+WebDriverPerformanceProfile,
 } from "@tvdoctor/driver-web";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { finalizeAudit } from "./node-audit-finalize.js";
 
 import {
-  discoverStreamingSettingsRoute,
-  runStreamingPack,
-  type StreamingPackResult,
-  type StreamingSettingsRouteResult,
+discoverStreamingSettingsRoute,
+runStreamingPack,
+type StreamingPackResult,
+type StreamingSettingsRouteResult,
 } from "@tvdoctor/pack-streaming";
 import {
-  runWebPack,
-  type WebPackResult,
+runWebPack,
+type WebPackResult,
 } from "@tvdoctor/pack-web";
-import type { Capability, RemoteKey, TVDoctorIssue } from "@tvdoctor/protocol";
-import {
-  buildTVDoctorReportV1,
-  highestVerifiedSeverity,
-  writeReportBundle,
-  type JsonValue,
-} from "@tvdoctor/reporters";
+import type { Capability,RemoteKey,TVDoctorIssue } from "@tvdoctor/protocol";
+import { AuditActionBudget } from "./audit-action-budget.js";
 import type {
-  TestCommandRequest,
-  TestCommandResult,
+TestCommandRequest,
+TestCommandResult,
 } from "./cli.js";
+import { applyControlledDemoContract } from "./demo-seeded-proof.js";
+import { attachIssueReplayVideos } from "./issue-replay-video.js";
 import {
-  REPLAY_TARGET_OVERRIDE_ENVIRONMENT_KEY,
-  REPLAY_TARGET_OVERRIDE_REQUIRED,
-  PACKAGED_REPLAY_TARGET_ENVIRONMENT_KEY,
-  PACKAGED_REPLAY_TARGET_NORTHSTAR_DEMO,
-  MAX_DEEP_ISSUES_WITH_FRESH_EVIDENCE,
-  MAX_ISSUES_WITH_FRESH_EVIDENCE,
-  STREAMING_BUDGETS,
-  WEB_BUDGETS,
-  type AuditRunProducts,
-  type NodeAuditDriverOptions,
-  type WebStorageState,
+authoredProtectedContentWaitMs,
+executeJourney,
+loadJourney,
+MAX_JOURNEY_ACTIONS,
+type JourneyExecutionResult,
+type JourneyV1
+} from "./journey.js";
+import { keyboardActionsForState,safeKeyboardDriver } from "./keyboard-actions.js";
+import {
+MAX_DEEP_ISSUES_WITH_FRESH_EVIDENCE,
+MAX_ISSUES_WITH_FRESH_EVIDENCE,
+STREAMING_BUDGETS,
+WEB_BUDGETS,
+type AuditRunProducts,
+type NodeAuditDriverOptions,
+type WebStorageState
 } from "./node-audit-contracts.js";
 import {
-  captureIssue,
-  captureIssuesWithinBudget,
+captureIssue,
+captureIssuesWithinBudget,
+type PreparedEvidenceBinding,
 } from "./node-audit-evidence.js";
 import {
-  createSafeExplorationDriver,
-  navigationCoverageComplete,
-  navigationInventory,
-  resolveStartupDecisionThroughFocus,
+createSafeExplorationDriver,
+resolveStartupDecisionThroughFocus
 } from "./node-audit-navigation.js";
-import { keyboardActionsForState, safeKeyboardDriver } from "./keyboard-actions.js";
-import { independentlyReobserveWebKeyboardErrors, WebKeyboardRuntimeWitnesses } from "./web-keyboard-runtime.js";
-import { createSafeLinkNavigationDriver } from "./web-safe-link-runtime.js";
-import { attachIssueReplayVideos } from "./issue-replay-video.js";
-import { applyControlledDemoContract } from "./demo-seeded-proof.js";
-import { recordedVideoSidecar, videoBundleOptions, videoDetails } from "./web-session-video.js";
 import {
-  highestSeverity,
-  publicTargetLocation,
-  reserveAuditOutput,
-  targetRequiresReplayOverride,
-  writeAuditAuxiliaryArtifacts,
-  writeFailedRunReport,
-  AuthJourneyExecutionFailure,
-  writeProjectRouteMismatchReport,
-  writeSetupNotStartedReport,
+AuthJourneyExecutionFailure,
+reserveAuditOutput,
+writeFailedRunReport,
+writeProjectRouteMismatchReport,
+writeSetupNotStartedReport
 } from "./node-audit-output.js";
+import { authorizeAuditJourneyReset, bindPreparedAuditRoute } from "./node-audit-prepared-route.js";
+import { validateProjectAuthReady, validatePreparedJourneyReady } from "./node-audit-project-readiness.js";
+import { ProjectRouteMismatchError,requireOriginalProjectRoute } from "./node-audit-project-route.js";
 import {
-  packCoverage,
-  partialRunDetails,
-  selectedPacks,
-  selectedWebStages,
-  streamingSettingsSequence,
+selectedPacks,
+selectedWebStages,
+streamingSettingsSequence
 } from "./node-audit-selection.js";
-import {
-  NAVIGATION_GRAPH_HTML_PATH,
-  NAVIGATION_GRAPH_JSON_PATH,
-  NAVIGATION_GRAPH_MARKDOWN_PATH,
-  writeNavigationGraphArtifacts,
-} from "./navigation-graph-output.js";
-import {
-  createStreamingAuditPointerProbe,
-  createWebAuditHooks,
-} from "./web-audit-hooks.js";
-import { auditReportCoverage, auditStageLedger } from "./node-audit-run-report.js";
-import { CLI_VERSION } from "./version.js";
 import { launchAuditWithStartupReview } from "./node-audit-startup-runtime.js";
-import { ProjectRouteMismatchError, requireOriginalProjectRoute } from "./node-audit-project-route.js";
 import {
-  PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY,
-  projectAuthReadyDigest,
-} from "./project-auth-binding.js";
-import { validateProjectAuthReady } from "./node-audit-project-readiness.js";
+createStreamingAuditPointerProbe,
+createWebAuditHooks,
+} from "./web-audit-hooks.js";
+import { independentlyReobserveWebKeyboardErrors,WebKeyboardRuntimeWitnesses,type WebKeyboardRuntimeResult } from "./web-keyboard-runtime.js";
+import { createSafeLinkNavigationDriver } from "./web-safe-link-runtime.js";
+import { recordedVideoSidecar,videoBundleOptions,videoDetails } from "./web-session-video.js";
 
 class ProjectContentUnprovenError extends Error {
   constructor() { super("The developer-declared protected content could not be proven."); }
 }
-import {
-  SOURCE_CORRELATION_JSON_PATH,
-  SOURCE_CORRELATION_MARKDOWN_PATH,
-  writeSourceCorrelationArtifacts,
-} from "./source-correlation.js";
-import {
-  authoredProtectedContentWaitMs,
-  executeJourney,
-  JOURNEY_HASH_ENVIRONMENT_KEY,
-  JOURNEY_NAME_ENVIRONMENT_KEY,
-  loadJourney,
-  type JourneyExecutionResult,
-  type JourneyV1,
-} from "./journey.js";
+
+
 
 /**
- * Experimental, opt-in web traversal optimisation. Root-only stays the default
- * until real-app recall and replay equivalence have been demonstrated. Never
- * disable root fallback or self-loop refresh: both isolate uncertain app state.
+ * Web traversal restoration mode. Verified-local is the default: it reuses
+ * the trusted live state only after a fresh identity match, replays verified
+ * edge paths with per-edge checkpoint checks, and falls back to root
+ * reconstruction on any divergence, so coverage and evidence are preserved
+ * while resets and replay keys drop sharply on reversible routes. Root
+ * fallback and self-loop refresh stay enabled in every mode.
  *
- * Set TVDOCTOR_WEB_NAV_RESTORATION=verified-live-only or verified-local to
- * compare against the default root-only run with the same navigation budget.
+ * Set TVDOCTOR_WEB_NAV_RESTORATION=root-only to force root reconstruction,
+ * or verified-live-only to reuse live state without local-path replay.
+ * Per-scan MCP/CLI requests override this environment default.
  */
 export function webNavigationRestorationMode(
   environment: NodeJS.ProcessEnv = process.env,
 ): ExplorationRestorationMode {
   const value = environment["TVDOCTOR_WEB_NAV_RESTORATION"];
-  if (value === undefined || value === "" || value === "root-only") return "root-only";
-  if (value === "verified-live-only" || value === "verified-local") return value;
+  if (value === undefined || value === "") return "verified-local";
+  if (value === "root-only" || value === "verified-live-only" || value === "verified-local") return value;
   throw new TypeError("TVDOCTOR_WEB_NAV_RESTORATION must be root-only, verified-live-only, or verified-local.");
 }
 
@@ -147,7 +122,7 @@ export async function runAudit(
 ): Promise<TestCommandResult> {
   const packs = selectedPacks(request);
   const navigationRestorationMode = packs.has("navigation")
-    ? webNavigationRestorationMode()
+    ? request.navigationRestoration ?? webNavigationRestorationMode()
     : "root-only";
   // Validate the opt-in before reserving a unique output directory. An invalid
   // local setting must not leave a report-less directory behind.
@@ -156,13 +131,22 @@ export async function runAudit(
   const webStages = selectedWebStages(packs);
   const needSettingsRoute = !packs.has("streaming")
     && (webStages.includes("layout") || webStages.includes("performance"));
-  const driver = createDriver(request.recordVideo === true
+  const maxAuditActions = (request.journeyPath === undefined ? 0 : MAX_JOURNEY_ACTIONS)
+    + (packs.has("navigation") ? request.navigationBudgets?.maxActions ?? EXPLORATION_BUDGET_PROFILES[request.mode].maxActions : 0)
+    + (packs.has("streaming") || needSettingsRoute ? STREAMING_BUDGETS[request.mode].maxActions : 0)
+    + (webStages.length > 0 ? WEB_BUDGETS[request.mode].maxActions : 0);
+  const actionBudget = new AuditActionBudget(maxAuditActions);
+  const budgetedDriver = (options?: NodeAuditDriverOptions): PlaywrightWebDriver => {
+    const created = createDriver(options);
+    return typeof created.press === "function" ? actionBudget.wrap(created) : created;
+  };
+  const driver = budgetedDriver(request.recordVideo === true
     ? { recordVideoDirectory: join(store.outputRoot, "video") }
     : undefined);
   let capabilities: ReadonlySet<Capability> = new Set();
   let navigation: ExplorationResult | null = null;
   let navigationFindings: readonly NavigationDiagnosticFinding[] = [];
-  let runtimeIssues: readonly TVDoctorIssue[] = [];
+  let runtime: WebKeyboardRuntimeResult = { issues: [], unresolvedCount: 0, unresolvedReasons: {} };
   const startupRuntimeIssues: TVDoctorIssue[] = [];
   const safeLinkIssues: TVDoctorIssue[] = [];
   let navigationStartup: StartupPreparationResult | null = null;
@@ -181,10 +165,12 @@ export async function runAudit(
   let journey: JourneyV1 | null = null;
   let journeyExecution: JourneyExecutionResult | null = null;
   let sessionState: WebStorageState | null = null;
+  let preparedBinding: PreparedEvidenceBinding | undefined;
   let setupNotStarted: { readonly startup: StartupPreparationResult; readonly findings: readonly NavigationDiagnosticFinding[] } | null = null;
   const createIsolatedDriver = (): PlaywrightWebDriver => {
     const preparedState = sessionState;
-    return preparedState === null ? createDriver() : createSessionDriver(preparedState);
+    const created = preparedState === null ? budgetedDriver() : createSessionDriver(preparedState);
+    return typeof created.press === "function" ? actionBudget.wrap(created) : created;
   };
   const requireProjectContent = async (): Promise<void> => {
     requireOriginalProjectRoute(driver, request);
@@ -211,7 +197,8 @@ export async function runAudit(
     if (request.journeyPath !== undefined) {
       try {
         journey = await loadJourney(request.journeyPath);
-        journeyExecution = await executeJourney(driver, journey, process.env, request.signal);
+        journeyExecution = await executeJourney(driver, journey, process.env, request.signal, request.target,
+          () => actionBudget.chargeNonKeyActions(1));
       } catch {
         // Raw Playwright and authored journey failures can embed URLs, DOM text
         // and private env keys. A typed outcome is enough for repair guidance.
@@ -221,6 +208,9 @@ export async function runAudit(
     // Successful journey assertions alone do not prove that a subsequent
     // root reload is still on the same protected SPA route.
     await requireProjectContent();
+    if (journey !== null && !await authorizeAuditJourneyReset(driver, request, journey)) {
+      throw new ProjectContentUnprovenError();
+    }
     capabilities = await driver.capabilities(
       request.signal === undefined ? undefined : { signal: request.signal },
     );
@@ -280,6 +270,28 @@ export async function runAudit(
       }
       if (navigationStartup.status === "ready" && journey !== null) {
         sessionState = await driver.getPage().context().storageState();
+      }
+      if (navigationStartup.status === "ready") {
+        preparedBinding = await bindPreparedAuditRoute(driver, request, journey, navigationStartup.representativeSnapshot);
+        if (request.requirePreparedJourneyRoute === true
+          || (request.authReady === undefined && preparedBinding?.authReady !== undefined)) {
+          if (preparedBinding?.authReady === undefined) throw new ProjectContentUnprovenError();
+          const binding = preparedBinding;
+          const marker = preparedBinding.authReady;
+          const restore = navigationStartup.restoreToPreparedState;
+          if (restore === undefined) throw new ProjectContentUnprovenError();
+          navigationStartup = {
+            ...navigationStartup,
+            restoreToPreparedState: async (options) => {
+              const snapshot = await restore(options);
+              if (snapshot.location.status !== "available" || snapshot.location.value !== binding.snapshotRoute
+                || !await validatePreparedJourneyReady(driver.getPage(), { expectedUrl: binding.rawUrl, ...marker })) {
+                throw new ProjectContentUnprovenError();
+              }
+              return snapshot;
+            },
+          };
+        }
       }
     }
     if (request.inputMode !== "keyboard"
@@ -345,6 +357,9 @@ export async function runAudit(
           ...(useKeyboardInteractions ? { actionsForState: ({ snapshot }: { readonly snapshot: import("@tvdoctor/protocol").StateSnapshot }) => keyboardActionsForState(snapshot, { safeLinks: request.safeLinkNavigation === true }) } : {}),
         } : {}),
         restorationMode: navigationRestorationMode,
+        // With verified restoration, expanding the currently-live branch
+        // first spends fewer replay keys; root-only keeps configured order.
+        opportunisticFrontier: navigationRestorationMode !== "root-only",
         allowRootRestorationFallback: true,
         refreshVisibleSelfLoops: true,
         // Restore the initial launch route even after the app pushes a new
@@ -384,18 +399,27 @@ export async function runAudit(
       navigationFindings = applyControlledDemoContract(request, navigation, navigationFindings);
       if (runtimeWitnesses !== null && request.signal?.aborted !== true) {
         const prepared = navigationStartup;
-        runtimeIssues = await independentlyReobserveWebKeyboardErrors({
+        runtime = await independentlyReobserveWebKeyboardErrors({
           driver, navigation, witnesses: runtimeWitnesses,
-          restore: async () => {
-            const restored = await prepared.restoreToPreparedState?.();
+          restore: async (signal) => {
+            driver.consumeActionRuntimeErrors();
+            const restored = await prepared.restoreToPreparedState?.({ signal });
             const originalLocation = prepared.representativeSnapshot?.location;
             if (restored?.location.status !== "available"
               || originalLocation?.status !== "available"
               || restored.location.value !== originalLocation.value
-              || driver.getPage().url() !== originalLocation.value) {
+              || preparedBinding === undefined || driver.getPage().url() !== preparedBinding.rawUrl) {
               throw new Error("Original prepared route or authenticated state changed.");
             }
-            requireOriginalProjectRoute(driver, request);
+            await requireProjectContent();
+            if (preparedBinding.authReady !== undefined
+              && !await validatePreparedJourneyReady(driver.getPage(), { expectedUrl: preparedBinding.rawUrl, ...preparedBinding.authReady })) {
+              throw new Error("Original prepared authenticated content changed.");
+            }
+            signal.throwIfAborted();
+            if (driver.getPage().url() !== preparedBinding.rawUrl) {
+              throw new Error("Original prepared route changed during validation.");
+            }
             return restored;
           },
           fixtureProfileSelection: request.fixtureProfileSelection === true,
@@ -410,36 +434,48 @@ export async function runAudit(
         setupNotStarted = { startup: navigationStartup, findings: navigationFindings };
       }
     }
-    if (setupNotStarted === null && request.signal?.aborted !== true && packs.has("streaming")) {
+    // A deadline can return before a non-cooperative driver operation settles.
+    // Do not launch another pack on that same browser session.
+    let canReuseBrowser = (runtime.unresolvedReasons.deadline ?? 0) === 0
+      && !["max-duration", "interrupted", "restoration-failed", "driver-error",
+        "prepared-state-diverged", "replay-diverged", "target-foreground-lost", "settling-exhausted"]
+        .includes(navigation?.termination.reason ?? "");
+    if (canReuseBrowser && setupNotStarted === null && request.signal?.aborted !== true && packs.has("streaming")) {
       streaming = await runStreamingPack(driver, {
         budgets: STREAMING_BUDGETS[request.mode],
-            resetStrategy: "relaunch",
+        resetStrategy: "relaunch",
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
         ...(navigationStartup?.restoreToPreparedState === undefined
           ? {}
-          : { restoreInitialState: async () => { await navigationStartup?.restoreToPreparedState?.(); } }),
+          : { restoreInitialState: async (options) => { await navigationStartup?.restoreToPreparedState?.(options); } }),
         pointerProbe: createStreamingAuditPointerProbe(request.target, createIsolatedDriver),
       });
+      if (["max-duration", "cancelled", "restoration-failed", "driver-error", "replay-diverged"]
+        .includes(streaming.termination.reason)) canReuseBrowser = false;
       playerSettingsSequence = streamingSettingsSequence(streaming);
-    } else if (setupNotStarted === null && request.signal?.aborted !== true && needSettingsRoute) {
+    } else if (canReuseBrowser && setupNotStarted === null && request.signal?.aborted !== true && needSettingsRoute) {
       settingsRouteDiscovery = await discoverStreamingSettingsRoute(driver, {
         budgets: STREAMING_BUDGETS[request.mode],
         resetStrategy: "relaunch",
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
         ...(navigationStartup?.restoreToPreparedState === undefined
           ? {}
-          : { restoreInitialState: async () => { await navigationStartup?.restoreToPreparedState?.(); } }),
+          : { restoreInitialState: async (options) => { await navigationStartup?.restoreToPreparedState?.(options); } }),
       });
+      if (settingsRouteDiscovery.status === "error") canReuseBrowser = false;
       if (settingsRouteDiscovery.status === "found") {
         playerSettingsSequence = settingsRouteDiscovery.sequence;
       }
     }
-    if (setupNotStarted === null && request.signal?.aborted !== true && webStages.length > 0) {
+    if (canReuseBrowser && setupNotStarted === null && request.signal?.aborted !== true && webStages.length > 0) {
       web = await runWebPack(driver, {
         stages: webStages,
         budgets: WEB_BUDGETS[request.mode],
         resetStrategy: "reload",
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
         ...(navigationStartup?.restoreToPreparedState === undefined
           ? {}
-          : { restoreInitialState: async () => { await navigationStartup?.restoreToPreparedState?.(); } }),
+          : { restoreInitialState: async (options) => { await navigationStartup?.restoreToPreparedState?.(options); } }),
         searchQuery: request.searchQuery,
         ...(playerSettingsSequence === undefined
           ? {}
@@ -461,13 +497,14 @@ export async function runAudit(
   const video = await recordedVideoSidecar(store, driver, request.recordVideo === true);
   const bundleSidecars = videoBundleOptions(video);
   const recordingDetails = videoDetails(request.recordVideo === true, video);
+  const actionCounts = { used: actionBudget.used, maximum: maxAuditActions, denied: actionBudget.denied };
   if (projectRouteMismatch || projectContentUnproven) {
     const incomplete = await writeProjectRouteMismatchReport(store, request, startedAt, bundleSidecars,
-      projectContentUnproven ? "content-unproven" : "redirected");
+      projectContentUnproven ? "content-unproven" : "redirected", actionCounts);
     return { ...incomplete, details: [...incomplete.details, ...recordingDetails] };
   }
   if (runFailure !== null) {
-    const failed = await writeFailedRunReport(store, request, startedAt, runFailure.error, bundleSidecars);
+    const failed = await writeFailedRunReport(store, request, startedAt, runFailure.error, bundleSidecars, actionCounts);
     return { ...failed, details: [...failed.details, ...recordingDetails] };
   }
   if (setupNotStarted !== null) {
@@ -478,6 +515,7 @@ export async function runAudit(
       setupNotStarted.startup,
       setupNotStarted.findings,
       bundleSidecars,
+      actionCounts,
     );
     return { ...setup, details: [...setup.details, ...recordingDetails] };
   }
@@ -513,130 +551,39 @@ export async function runAudit(
     request.mode === "deep"
       ? MAX_DEEP_ISSUES_WITH_FRESH_EVIDENCE
       : MAX_ISSUES_WITH_FRESH_EVIDENCE,
+    preparedBinding,
   );
-  const capturedWithClips = await attachIssueReplayVideos(store, captured, request, createDriver);
+  const capturedWithClips = await attachIssueReplayVideos(store, captured, request, budgetedDriver);
   const evidenceGenerationMs = Math.max(0, performance.now() - evidenceStartedAt);
-  const inventory = navigationInventory(navigation, web);
-  const ledgerValue = auditStageLedger({
-    request, products, packs, navigationRestorationMode, journey, journeyExecution,
-    settingsRouteDiscovery, navigationDriverPerformance,
-    navigationExplorationMs, startupPreparationMs, navigationDiagnosticsMs, evidenceGenerationMs,
-  });
-  // navigationInventory constructs JSON-safe primitives/arrays with explicit nulls;
-  // streaming these directly avoids serialising and parsing the full graph twice.
-  const auxiliaryArtifacts = await writeAuditAuxiliaryArtifacts(store, ledgerValue, inventory as unknown as JsonValue);
-  const navigationGraphArtifacts = navigation === null
-    ? []
-    : await writeNavigationGraphArtifacts(store, navigation, navigationFindings, request.inputMode);
-  const globalArtifacts = [...auxiliaryArtifacts, ...navigationGraphArtifacts];
-  const evidenceFailed = capturedWithClips.some((entry) => entry.failed);
-  const coverage = packCoverage(products, packs);
-  const runPartial = request.signal?.aborted === true
-    || evidenceFailed
-    || coverage.some((entry) => entry.status !== "completed");
-  const completedAt = new Date();
-  const report = buildTVDoctorReportV1({
-    run: {
-      id: `audit-${startedAt.getTime().toString(36)}`,
-      tvdoctorVersion: CLI_VERSION,
-      mode: request.mode,
-      status: runPartial ? "partial" : "completed",
-      startedAt: startedAt.toISOString(),
-      completedAt: completedAt.toISOString(),
-      durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
-    },
-    target: {
-      name: request.targetName ?? new URL(request.target).hostname,
-      platform: "web",
-      location: publicTargetLocation(request),
-      environment: {
-        browser: "chromium",
-        viewport: "1280x720",
-        orchestration: "bounded semantic local audit",
-        ...(request.inputMode === "keyboard" ? { inputMode: "keyboard" } : {}),
-        ...(request.inputMode === "keyboard" ? {
-          safeLinkNavigation: request.safeLinkNavigation === true ? "enabled" : "disabled",
-          keyboardInteractions: request.keyboardInteractions === true ? "enabled" : "disabled",
-        } : {}),
-        ...(journey === null ? {} : {
-          [JOURNEY_HASH_ENVIRONMENT_KEY]: journey.sha256,
-          [JOURNEY_NAME_ENVIRONMENT_KEY]: journey.name,
-        }),
-        ...(request.authReady === undefined ? {} : {
-          [PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY]: projectAuthReadyDigest(request.authReady),
-        }),
-        ...(request.packagedDemo === true
-          ? { [PACKAGED_REPLAY_TARGET_ENVIRONMENT_KEY]: PACKAGED_REPLAY_TARGET_NORTHSTAR_DEMO }
-          : request.targetRedaction === "origin" || targetRequiresReplayOverride(request.target)
-          ? { [REPLAY_TARGET_OVERRIDE_ENVIRONMENT_KEY]: REPLAY_TARGET_OVERRIDE_REQUIRED }
-          : {}),
-      },
-    },
-    coverage: auditReportCoverage({
-      request, products, packs, coverage, capabilities, journeyExecution, settingsRouteDiscovery,
-    }),
-    // Independent functional pageerror recurrence is observation evidence
-    // only: no unsupported generic fix replay, and never a false FIXED claim.
-    issues: [...capturedWithClips.map((entry) => entry.issue), ...runtimeIssues, ...safeLinkIssues, ...startupRuntimeIssues],
-    artifacts: [...globalArtifacts, ...capturedWithClips.flatMap((entry) => entry.artifacts)],
-    replays: capturedWithClips.flatMap((entry) => entry.replay === null ? [] : [entry.replay]),
-  });
-  const bundle = await writeReportBundle(
+  return finalizeAudit({
+    request,
     store,
-    report,
-    {
-      ...bundleSidecars,
-      ...(request.ciFailOn === undefined ? {} : { ci: { failOn: request.ciFailOn } }),
-    },
-  );
-  const correlationDetails: string[] = [];
-  if (request.sourceRoot !== undefined) {
-    try {
-      await writeSourceCorrelationArtifacts({
-        store,
-        sourceRoot: request.sourceRoot,
-        issues: report.issues,
-        excludeRoots: [store.outputRoot],
-      });
-      correlationDetails.push(
-        `Source correlation JSON: ${join(dirname(bundle.reportJson.absolutePath), SOURCE_CORRELATION_JSON_PATH)}`,
-        `Source correlation: ${join(dirname(bundle.reportJson.absolutePath), SOURCE_CORRELATION_MARKDOWN_PATH)}`,
-      );
-    } catch {
-      correlationDetails.push("Source correlation unavailable; the configured source root could not be scanned safely.");
-    }
-  }
-  const evidenceFailureCount = captured.filter((entry) => entry.failed).length;
-  return {
-    status: report.run.status,
-    issueCount: report.issues.length,
-    highestSeverity: highestSeverity(report.issues),
-    highestVerifiedSeverity: highestVerifiedSeverity(report.issues),
-    reportPath: bundle.reportJson.absolutePath,
-    ...(navigation === null ? {} : {
-      navigationCoverage: {
-        reason: navigation.termination.reason,
-        complete: navigationCoverageComplete(navigation),
-        pendingStates: navigation.statistics.pendingStates,
-        remainingFrontierEntries: navigation.termination.remainingFrontierEntries ?? null,
-        remainingCandidateActions: navigation.termination.remainingCandidateActions ?? null,
-        deferredStates: navigation.statistics.deferredStates ?? 0,
-      },
-    }),
-    details: [
-      `Packs ${String(coverage.filter((entry) => entry.status === "completed").length)}/${String(coverage.length)} completed`,
-      ...(request.inputMode === "keyboard" ? ["Input mode: keyboard (Tab / Shift+Tab)"] : []),
-      ...(navigation === null ? [] : [`Navigation restoration: ${navigationRestorationMode}${navigationRestorationMode === "root-only" ? "" : " (experimental opt-in)"}`]),
-      `Actions ${String(report.coverage.actionsSent)}/${String(report.coverage.budget.maxActions ?? 0)}`,
-      `States ${String(report.coverage.focusStatesDiscovered)}; issues ${String(report.issues.length)}; evidence failures ${String(evidenceFailureCount)}`,
-      ...(navigation === null ? [] : [
-        `Interactive navigation graph: ${join(dirname(bundle.reportJson.absolutePath), NAVIGATION_GRAPH_HTML_PATH)}`,
-        `Navigation graph JSON: ${join(dirname(bundle.reportJson.absolutePath), NAVIGATION_GRAPH_JSON_PATH)}`,
-        `Navigation graph: ${join(dirname(bundle.reportJson.absolutePath), NAVIGATION_GRAPH_MARKDOWN_PATH)}`,
-      ]),
-      ...correlationDetails,
-      ...recordingDetails,
-      ...(runPartial ? partialRunDetails(products, packs, evidenceFailureCount) : []),
-    ],
-  };
+    startedAt,
+    packs,
+    navigationRestorationMode,
+    navigation,
+    navigationStartup,
+    navigationFindings,
+    streaming,
+    settingsRouteDiscovery,
+    web,
+    journey,
+    journeyExecution,
+    navigationExplorationMs,
+    startupPreparationMs,
+    navigationDiagnosticsMs,
+    evidenceGenerationMs,
+    navigationDriverPerformance,
+    actionBudget,
+    maxAuditActions,
+    runtime,
+    captured,
+    capturedWithClips,
+    products,
+    capabilities,
+    safeLinkIssues,
+    startupRuntimeIssues,
+    bundleSidecars,
+    recordingDetails,
+  });
 }

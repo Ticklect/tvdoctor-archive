@@ -250,7 +250,7 @@ export async function executeReplay(
       evaluateFocus(evidence.beforeSnapshot, plan.setup.checkpointFocusElement),
       ...(plan.keyboardOracle === "modal-focus-escape" || plan.keyboardOracle === "modal-tab-focus-loss"
         ? [evaluateKeyboardModalCheckpoint(
-          evidence.beforeSnapshot, plan.assertion.fromElement, plan.assertion.expectedElement,
+          evidence.beforeSnapshot, plan.assertion.fromElement, plan.assertion.expectedElement, options.originalModalWitness,
         )]
         : []),
       ...(plan.keyboardOracle === "modal-open-focus-not-transferred"

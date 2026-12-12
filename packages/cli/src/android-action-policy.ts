@@ -23,12 +23,15 @@ const MEDIA_KEYS = [
   "FAST_FORWARD",
 ] as const satisfies readonly RemoteKey[];
 
-const ANDROID_REMOTE_KEYS = REMOTE_KEYS.filter((key) => key !== "TAB" && key !== "HOME");
+export const ANDROID_REMOTE_KEYS = REMOTE_KEYS.filter((key) => key !== "TAB" && key !== "HOME");
 
 const RISKY_ACTIVATION = /\b(?:sign[ -]?in|log[ -]?in|login|subscribe|subscription|buy|purchase|pay(?:ment)?|delete(?:\s+(?:account|data))?|erase|wipe|factory\s+reset|uninstall|sign[ -]?out|logout)\b/iu;
 const PERSISTENT_TOGGLE = /\b(?:display|show|view)\s+(?:in|as)\s+(?:a\s+)?(?:grid|list)\b/iu;
 const PERSISTENT_MUTATION = /\b(?:add(?:\s+to)?|remove(?:\s+from)?)\s+(?:favorites?|favourites?|bookmarks?|watchlist|library)\b/iu;
 const PLAYER_SEMANTICS = /\b(?:player|play|pause|stop|next|previous|rewind|fast[ -]?forward|media)\b/iu;
+const PLAYER_FIELD_TERM = /\b(?:play(?:er)?|pause|stop|next|previous|rewind|(?:fast)?forward|media)\b/iu;
+const POSSIBLE_PLAYER_TERM = /play|pause|stop|next|previous|rewind|forward|media/iu;
+const MAX_SEMANTIC_LENGTH = 512;
 
 export interface AndroidMediaSessionPolicyMetadata {
   readonly packageName: string;
@@ -73,16 +76,24 @@ export const ANDROID_EXPLORATION_BUDGETS: Readonly<Record<
   },
 };
 
-function flattenNodes(nodes: readonly AndroidUiNodeSnapshot[]): readonly AndroidUiNodeSnapshot[] {
-  const flattened: AndroidUiNodeSnapshot[] = [];
-  const pending = [...nodes];
-  while (pending.length > 0 && flattened.length < 2_048) {
-    const current = pending.shift();
-    if (current === undefined) break;
-    flattened.push(current);
-    pending.push(...current.children);
+const MAX_POLICY_NODES = 2_048;
+
+export function flattenAndroidPolicyNodes(nodes: readonly AndroidUiNodeSnapshot[]): readonly AndroidUiNodeSnapshot[] {
+  const flattened = nodes.slice(0, MAX_POLICY_NODES);
+  for (let index = 0; index < flattened.length && flattened.length < MAX_POLICY_NODES; index += 1) {
+    const children = flattened[index]?.children ?? [];
+    const room = MAX_POLICY_NODES - flattened.length;
+    flattened.push(...(children.length > room ? children.slice(0, room) : children));
   }
   return flattened;
+}
+
+export function observeAndroidPolicyFocus(snapshot: AndroidStateSnapshot) {
+  const nodes = snapshot.uiTree.status === "available" ? flattenAndroidPolicyNodes(snapshot.uiTree.value) : [];
+  const focusId = snapshot.focusedElement.status === "available" ? snapshot.focusedElement.value?.stableId : undefined;
+  const focused = nodes.find((node) => node.focused === true)
+    ?? nodes.find((node) => node.stableId !== null && node.stableId === focusId);
+  return { nodes, focused };
 }
 
 function nodeSemantics(node: AndroidUiNodeSnapshot | undefined): string {
@@ -92,18 +103,19 @@ function nodeSemantics(node: AndroidUiNodeSnapshot | undefined): string {
     .join(" ")
     .replace(/\s+/gu, " ")
     .trim()
-    .slice(0, 512);
+    .slice(0, MAX_SEMANTIC_LENGTH);
 }
 
 function actionId(
   context: AndroidActionPolicyContext,
   focused: AndroidUiNodeSnapshot | undefined,
+  semantics: string,
   key: RemoteKey,
 ): string {
   const stableFields = JSON.stringify([
     context.screenStateId.slice(0, 256),
     focused?.stableId?.slice(0, 256) ?? "",
-    nodeSemantics(focused),
+    semantics,
     key,
   ]);
   return "android-action-" + createHash("sha256").update(stableFields).digest("hex").slice(0, 32);
@@ -124,7 +136,18 @@ function targetOwned(context: AndroidActionPolicyContext): boolean {
 }
 
 function hasPlayerSemantics(nodes: readonly AndroidUiNodeSnapshot[]): boolean {
-  return nodes.some((node) => PLAYER_SEMANTICS.test(nodeSemantics(node)));
+  return nodes.some((node) => {
+    const name = node.name ?? "";
+    const text = node.text ?? "";
+    const role = node.role ?? "";
+    if (!POSSIBLE_PLAYER_TERM.test(name) && !POSSIBLE_PLAYER_TERM.test(text) && !POSSIBLE_PLAYER_TERM.test(role)) return false;
+    const maxJoinedLength = name.length + text.length + role.length + 2;
+    // At the length cap, a truncated word can acquire a boundary. Shortlist
+    // conservatively in that case and let the canonical pattern decide.
+    return (maxJoinedLength > MAX_SEMANTIC_LENGTH
+      || PLAYER_FIELD_TERM.test(name) || PLAYER_FIELD_TERM.test(text) || PLAYER_FIELD_TERM.test(role))
+      && PLAYER_SEMANTICS.test(nodeSemantics(node));
+  });
 }
 
 function containsPersistentToggle(node: AndroidUiNodeSnapshot | undefined): boolean {
@@ -151,14 +174,8 @@ function isPersistentMutation(node: AndroidUiNodeSnapshot | undefined, semantics
 
 export function decideAndroidActions(
   context: AndroidActionPolicyContext,
+  { nodes, focused } = observeAndroidPolicyFocus(context.snapshot),
 ): readonly AndroidActionDecision[] {
-  const nodes = context.snapshot.uiTree.status === "available"
-    ? flattenNodes(context.snapshot.uiTree.value)
-    : [];
-  const focused = nodes.find((node) => node.focused === true)
-    ?? nodes.find((node) => node.stableId !== null
-      && context.snapshot.focusedElement.status === "available"
-      && context.snapshot.focusedElement.value?.stableId === node.stableId);
   const mediaEligible = (
     context.mediaSession.status === "available"
     && context.mediaSession.value.active
@@ -171,7 +188,7 @@ export function decideAndroidActions(
   const semantics = nodeSemantics(focused);
 
   return keys.map((key) => {
-    const id = actionId(context, focused, key);
+    const id = actionId(context, focused, semantics, key);
     if (!owned) {
       return {
         actionId: id,

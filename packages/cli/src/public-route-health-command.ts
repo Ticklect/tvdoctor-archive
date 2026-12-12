@@ -8,40 +8,14 @@ import {
   type PublicRouteHealthRoute,
 } from "./public-route-health.js";
 import { runPublicRouteHealthAcceptance } from "./public-route-health-accept.js";
+import { PUBLIC_ROUTE_HEALTH_HELP } from "./cli-help.js";
 
 const SHA = /^[0-9a-f]{64}$/u;
 const MAX_CONFIG = 4_096;
 const CAVEAT = "A fixed route means one exact previously absent public document now returns an unredirected HTTP 200 with the independently authored visible main content. It does not prove authentication, the correctness of business behaviour, or whole-site health.";
 
-export const PUBLIC_ROUTE_HEALTH_HELP = `Usage:
-  tvdoctor route-health capture --config ROUTE.json --authorized --output NEW_DIR [--json]
-  tvdoctor route-health verify --config ROUTE.json --original ORIGINAL.json --sha256 ORIGINAL_SHA256 --authorized --output NEW_DIR [--json]
-  tvdoctor route-health accept --config ROUTE.json --original ORIGINAL.json --sha256 ORIGINAL_SHA256 --authorized --output NEW_DIR [--json]
+export { PUBLIC_ROUTE_HEALTH_HELP };
 
-ROUTE.json is a small user-owned tvdoctor.public-route-health-config/v1 object:
-  {"schemaVersion":"tvdoctor.public-route-health-config/v1",
-   "baseUrl":"http://127.0.0.1:3000/", "path":"/invoices",
-   "heading":"Invoices", "expectedMainTextSha256":"64_lowercase_hex_digits"}
-
-Capture requires an actual Chromium main-document GET with HTTP 404/410, no
-redirect, exact public route and explicit authorization. Only then is the
-original witness written to the new directory. Keep that original.json and
-the returned SHA-256 unchanged; verification requires both, independently
-opens a fresh Chromium context, and fails closed on changed route or content.
-The expected MAIN text fingerprint must be computed from the expected healthy
-page source, never guessed from a missing page or observed after a repair:
-SHA256(NFKC(text).replace(/\\s+/g, " ").trim()).
-
-Standalone FIXED verifies just the authored document-route assertion: it does
-NOT run fresh regression QA and cannot be described as project acceptance.
-Acceptance separately invokes public non-interactive QA in a new, source-checked
-directory with the same exact target, and can report ROUTE_RESTORED only when
-the original is independently FIXED and the fresh QA completes with zero
-VERIFIED findings. REVIEW leads do not become FIXED and are reported as counts.
-Only authorized disposable development/test targets; even GET may have side effects.
-Exit: capture 1 original captured; verify 0 FIXED, 1 REPRODUCED;
-      accept 0 ROUTE_RESTORED, 1 REPRODUCED/NEW_VERIFIED;
-      2 usage, 3 inconclusive, 4 unexpected execution failure.`;
 
 interface ConfigFile extends PublicRouteHealthRoute {
   readonly schemaVersion: "tvdoctor.public-route-health-config/v1";
@@ -150,7 +124,7 @@ export async function runPublicRouteHealthCommand(
     if (args.includes("--json")) {
       return publish(context, true, "INCONCLUSIVE", 2, "invalid-route-health-options", null);
     }
-    context.io.writeStderr("Invalid route-health usage. See tvdoctor route-health --help.\n");
+    context.io.writeStderr("Invalid route-health usage. See uiproof route-health --help.\n");
     return 2;
   }
   let input: Awaited<ReturnType<typeof boundedConfig>>;

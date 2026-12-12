@@ -70,7 +70,14 @@ export function renderCiSummary(
   report: TVDoctorReportV1,
   failOn: CiFailureThreshold,
 ): string {
-  const safe = sanitiseReportForOutput(report);
+  return renderCiSummaryFromSanitised(sanitiseReportForOutput(report), failOn);
+}
+
+/** Internal bundle path: caller guarantees `safe` passed sanitiseReportForOutput. */
+export function renderCiSummaryFromSanitised(
+  safe: TVDoctorReportV1,
+  failOn: CiFailureThreshold,
+): string {
   const failures = policyFailures(safe.issues, failOn);
   const verdict = safe.run.status !== "completed"
     ? "INCONCLUSIVE"
@@ -95,7 +102,7 @@ export function renderCiSummary(
     return `- **${findingActionability(issue)} · ${issue.severity.toUpperCase()} · ${issue.confidence.toUpperCase()}** \`${issue.id}\` — ${markdownInline(issue.title)}${transition}`;
   });
   return [
-    `# TVDoctor CI: ${verdict}`,
+    `# UIProof CI: ${verdict}`,
     "",
     `Run: **${safe.run.status}** · Policy: fail on **VERIFIED ${failOn}** · Findings: **${String(safe.issues.length)}**`,
     "",
@@ -112,7 +119,7 @@ export function renderCiSummary(
       ? [`- ${String(safe.issues.length - findings.length)} more findings are in the report.`]
       : []),
     "",
-    "[Open the full TVDoctor report](../report.html)",
+    "[Open the full UIProof report](../report.html)",
     "",
   ].join("\n");
 }
@@ -121,7 +128,14 @@ export function renderJunitReport(
   report: TVDoctorReportV1,
   failOn: CiFailureThreshold,
 ): string {
-  const safe = sanitiseReportForOutput(report);
+  return renderJunitReportFromSanitised(sanitiseReportForOutput(report), failOn);
+}
+
+/** Internal bundle path: caller guarantees `safe` passed sanitiseReportForOutput. */
+export function renderJunitReportFromSanitised(
+  safe: TVDoctorReportV1,
+  failOn: CiFailureThreshold,
+): string {
   const failures = policyFailures(safe.issues, failOn);
   const runError = safe.run.status === "completed" ? 0 : 1;
   const testCount = Math.max(1, safe.issues.length) + runError;
@@ -136,13 +150,13 @@ export function renderJunitReport(
       });
   if (runError > 0) {
     cases.unshift(
-      `    <testcase classname="tvdoctor" name="audit completeness">\n      <error type="tvdoctor.${xml(safe.run.status)}" message="TVDoctor audit was ${xml(safe.run.status)}.">Review report.html before trusting this result.</error>\n    </testcase>`,
+      `    <testcase classname="tvdoctor" name="audit completeness">\n      <error type="tvdoctor.${xml(safe.run.status)}" message="UIProof audit was ${xml(safe.run.status)}.">Review report.html before trusting this result.</error>\n    </testcase>`,
     );
   }
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<testsuites tests="${String(testCount)}" failures="${String(failures.length)}" errors="${String(runError)}">`,
-    `  <testsuite name="TVDoctor" tests="${String(testCount)}" failures="${String(failures.length)}" errors="${String(runError)}" time="${(safe.run.durationMs / 1_000).toFixed(3)}">`,
+    `  <testsuite name="UIProof" tests="${String(testCount)}" failures="${String(failures.length)}" errors="${String(runError)}" time="${(safe.run.durationMs / 1_000).toFixed(3)}">`,
     ...cases,
     "  </testsuite>",
     "</testsuites>",

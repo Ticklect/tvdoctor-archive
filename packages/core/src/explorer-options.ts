@@ -215,6 +215,9 @@ export function normaliseExplorerOptions(options: ExplorerOptions): NormalisedEx
     && typeof options.opportunisticFrontier !== "boolean") {
     throw new TypeError("opportunisticFrontier must be a boolean.");
   }
+  if (options.directionalReplayHints !== undefined && typeof options.directionalReplayHints !== "function") {
+    throw new TypeError("directionalReplayHints must be a function.");
+  }
   const repetitionCompression = normaliseRepetitionCompression(
     options.profile,
     options.repetitionCompression,

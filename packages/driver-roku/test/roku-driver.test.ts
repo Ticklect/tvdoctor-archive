@@ -90,10 +90,46 @@ describe("RokuTvDriver", () => {
     ]);
   });
 
+  it("preserves Unicode text and removes only the existing disallowed control characters", () => {
+    const source = Buffer.from(
+      '<Scene id="root"><Label id="label" text="  Café 世界 🌍  ">  A\tB\u0001C 🌍  </Label></Scene>',
+      "utf8",
+    ).toString("base64");
+
+    expect(parseRokuSource(source)).toEqual([
+      expect.objectContaining({
+        stableId: "root",
+        children: [expect.objectContaining({
+          stableId: "label",
+          name: "Café 世界 🌍",
+          text: "A\tBC 🌍",
+        })],
+      }),
+    ]);
+  });
+
+  it("keeps the existing decoded-byte, node-count, and depth error guards", () => {
+    const oversizedSource = Buffer.alloc(8 * 1024 * 1024 + 1).toString("base64");
+    expect(() => parseRokuSource(oversizedSource)).toThrow("Roku screen source exceeded the supported decoded byte limit.");
+
+    const tooManyNodes = Buffer.from(`<Root>${"<Node/>".repeat(4_000)}</Root>`).toString("base64");
+    expect(() => parseRokuSource(tooManyNodes)).toThrow("Roku screen source exceeded the supported node limit.");
+
+    const tooDeep = Buffer.from(`${"<Node>".repeat(97)}${"</Node>".repeat(97)}`).toString("base64");
+    expect(() => parseRokuSource(tooDeep)).toThrow("Roku screen source exceeded the supported depth limit.");
+  });
+
   it("confines the default fetch transport to a local WebDriver service", () => {
     expect(() => new FetchRokuWebDriverTransport("https://example.com:8080")).toThrow(/local host/u);
     expect(() => new FetchRokuWebDriverTransport("http://user:pass@127.0.0.1:8080")).toThrow(/credentials/u);
     expect(() => new FetchRokuWebDriverTransport("http://127.0.0.1:8080")).not.toThrow();
+  });
+
+  it("reports an unreachable local WebDriver service actionably, without contacting any device", async () => {
+    const transport = new FetchRokuWebDriverTransport("http://127.0.0.1:59991", { timeoutMs: 1_000 });
+    await expect(transport.request("POST", "/v1/session", { ip: "192.0.2.10" })).rejects.toThrowError(
+      /not reachable at http:\/\/127\.0\.0\.1:59991.*No Roku device was contacted/u,
+    );
   });
 
   it("passes the shared driver conformance gate against a safe fake Roku fixture", async () => {

@@ -90,9 +90,9 @@ async function exploreCarousel(compress: boolean) {
 }
 
 describe("web deferred navigation coverage", () => {
-  it("marks real queue-exhausted repeated carousel exploration partial across graph, inventory, pack, and report inputs", async () => {
+  it("marks repeated carousel exploration partial across graph, inventory, pack, and report inputs", async () => {
     const navigation = await exploreCarousel(true);
-    expect(navigation.termination).toMatchObject({ reason: "queue-exhausted", complete: true });
+    expect(navigation.termination).toMatchObject({ reason: "repetition-deferred", complete: false });
     expect(navigation.statistics.deferredStates).toBeGreaterThan(0);
 
     const products: AuditRunProducts = { navigation, navigationFindings: [], streaming: null, web: null };
@@ -123,6 +123,34 @@ describe("web deferred navigation coverage", () => {
     ]);
     expect(exhaustedBudgets(products, new Set(["navigation"]))).toEqual([]);
     expect(partialRunDetails(products, new Set(["navigation"]), 0)).toEqual([]);
+  });
+
+  it("refuses a complete baseline inventory when any screen or focus identity is not high confidence", async () => {
+    const scanned = await exploreCarousel(false);
+    const navigation = {
+      ...scanned,
+      graph: {
+        ...scanned.graph,
+        focus: { ...scanned.graph.focus, states: scanned.graph.focus.states.map((state, index) => index === 0
+          ? { ...state, fingerprint: { ...state.fingerprint, confidence: "medium" as const } }
+          : state) },
+      },
+    };
+    expect(navigationCoverageComplete(navigation)).toBe(true);
+    expect(navigationInventory(navigation, null).status).toBe("partial");
+  });
+
+  it("retains observed transitions to a known screen with no focused element", async () => {
+    const scanned = await exploreCarousel(false);
+    const first = scanned.graph.actions[0];
+    if (first === undefined) throw new Error("Fixture did not produce a navigation action");
+    const navigation = {
+      ...scanned,
+      graph: { ...scanned.graph, actions: [{ ...first, toFocusStateId: null }, ...scanned.graph.actions.slice(1)] },
+    };
+    const result = navigationInventory(navigation, null);
+    expect(result.transitions[0]).toMatchObject({ toFocusKey: null });
+    expect(result.status).toBe("complete");
   });
   it("explains incomplete observation when the frontier is empty", async () => {
     const scanned = await exploreCarousel(false);

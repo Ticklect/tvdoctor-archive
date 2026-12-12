@@ -8,9 +8,11 @@ export * from "./render-html.js";
 export * from "./render-markdown.js";
 export * from "./report-builder.js";
 export {
-  escapeHtml,
-  isSensitiveEnvironmentKey,
+escapeHtml,
+isPathContained,
+isSensitiveEnvironmentKey,
   markdownDataBlock,
+  mermaidLabel,
   sanitiseTargetLocation,
   sanitiseUntrustedText,
 } from "./security.js";

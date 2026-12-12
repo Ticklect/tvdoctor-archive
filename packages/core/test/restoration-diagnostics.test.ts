@@ -124,6 +124,35 @@ describe("restoration diagnostics", () => {
     expect(diagnostic.navigationStructureFingerprint).toMatch(/^navigation-/u);
   });
 
+  it("pins joined-token hash values, depth-capped focus paths, and whitespace folding", () => {
+    const node = (stableId: string, role: string | null, name: string | null, children: never[] = [], focused = false) => ({
+      stableId, role, name, text: null, bounds: null, visible: true, enabled: true,
+      focusable: role === "button", focused, modal: false, selectionState: null, valueNow: null, children,
+    });
+    const tiny: StateSnapshot = {
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      location: availableObservation("app://x"),
+      focusedElement: availableObservation({ stableId: "play", role: "button", name: "Play" }),
+      uiTree: availableObservation([node("root", "group", "Home", [node("play", "button", "Play", [], true) as never])]),
+    };
+    const tinyDiagnostic = restorationStateDiagnostic(tiny);
+    // Exact values of the join("\u001e") + dual-seed hash over the same tokens.
+    expect(tinyDiagnostic.visibleStructureFingerprint).toBe("visible-23d910caa05bba26-36");
+    expect(tinyDiagnostic.actionableNodeFingerprint).toBe("actionable-e3712137236d2b03-40");
+    expect(tinyDiagnostic.navigationStructureFingerprint).toBe("navigation-31a33ccf16d8d41b-42");
+
+    let deep = node("deep-19", "button", "Bottom\t\n  Leaf", [], true);
+    for (let index = 18; index >= 0; index -= 1) deep = node(`deep-${index}`, "group", `Level ${index}`, [deep] as never);
+    const deepDiagnostic = restorationStateDiagnostic({
+      ...tiny,
+      focusedElement: availableObservation({ stableId: "deep-19", role: "button" }),
+      uiTree: availableObservation([deep]),
+    });
+    expect(deepDiagnostic.focusedPath).toHaveLength(16);
+    expect(deepDiagnostic.focusedPath?.[0]).toBe("deep-4|group|Level 4");
+    expect(deepDiagnostic.focusedPath?.at(-1)).toBe("deep-19|button|Bottom Leaf");
+  });
+
   it("bounds retained attempts/history while keeping exact counters and retry numbers", () => {
     const recorder = new RestorationDiagnosticRecorder();
     const history = Array.from({ length: MAX_RESTORATION_HISTORY + 4 }, (_, index) => ({

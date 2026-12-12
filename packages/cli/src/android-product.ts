@@ -19,6 +19,8 @@ import {
 } from "@tvdoctor/core";
 import {
   AndroidTvDriver,
+  ObserverAccessRequiredError,
+  isObserverAccessEnabled,
   classifyAndroidTvPlatform,
   resolveAdbExecutable,
   resolveAndroidObserverAsset,
@@ -32,7 +34,6 @@ import type {
 } from "@tvdoctor/driver-android";
 import {
   NAVIGATION_KEYS,
-  REMOTE_KEYS,
   type ArtifactDescriptor,
   type CoverageBudget,
   type RemoteKey,
@@ -54,7 +55,10 @@ import {
 } from "./navigation-graph-output.js";
 import { writeReportBundle } from "@tvdoctor/reporters";
 import {
+  ANDROID_REMOTE_KEYS,
   decideAndroidActions,
+  flattenAndroidPolicyNodes,
+  observeAndroidPolicyFocus,
   type AndroidActionDecision,
 } from "./android-action-policy.js";
 import {
@@ -69,6 +73,7 @@ import {
   buildAndroidRestorationBenchmarkEvidence,
   type AndroidRestorationBenchmarkMode,
 } from "./android-restoration-benchmark.js";
+import { androidReplayHints } from "./android-replay-hints.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -104,10 +109,10 @@ export const ANDROID_LAUNCH_SETTLING = {
 
 export const ANDROID_LAUNCH_WARMUP_MS = 8_000;
 const ANDROID_TRAVERSAL_STRATEGY = "adaptive" as const;
-const ANDROID_AUTOMATIC_ACTIONS = REMOTE_KEYS.filter((key) => key !== "TAB" && key !== "HOME");
-export const ANDROID_TRAVERSAL_RESTORATION = {
-  restorationMode: "verified-local",
+const ANDROID_AUTOMATIC_ACTIONS = ANDROID_REMOTE_KEYS;
+const ANDROID_TRAVERSAL_DEFAULTS = {
   allowRootRestorationFallback: true,
+  continueAfterVerifiedReplayDivergence: true,
   refreshVisibleSelfLoops: false,
   replayActions: ["UP", "DOWN", "LEFT", "RIGHT", "SELECT"],
   // Replay must use the same observable-stability proof as discovery. Some TV
@@ -117,10 +122,17 @@ export const ANDROID_TRAVERSAL_RESTORATION = {
   replaySettling: ANDROID_ACTION_SETTLING,
 } as const;
 
+export const ANDROID_TRAVERSAL_RESTORATION = {
+  ...ANDROID_TRAVERSAL_DEFAULTS,
+  restorationMode: "verified-local",
+  directionalReplayHints: androidReplayHints,
+} as const;
+
 export const ANDROID_TRAVERSAL_VERIFIED_LIVE_ONLY = {
-  ...ANDROID_TRAVERSAL_RESTORATION,
+  ...ANDROID_TRAVERSAL_DEFAULTS,
   restorationMode: "verified-live-only",
   allowRootRestorationFallback: false,
+  continueAfterVerifiedReplayDivergence: false,
 } as const;
 
 function androidSnapshotBelongsToTarget(snapshot: AndroidStateSnapshot, packageName: string): boolean {
@@ -558,6 +570,34 @@ function compactRestorationStateEvidence(
   })) as JsonValue;
 }
 
+/** Bounded, privacy-safe reason bucket; never persist a raw driver exception. */
+export function androidDriverFailureCategory(detail: string | undefined): string {
+  if (detail === undefined) return "unclassified";
+  if (/Driver could not settle\b/iu.test(detail)) {
+    if (/not the focused foreground window|requires a permission-controller|foreground window/iu.test(detail)) return "input-target-foreground-lost";
+    if (/observer|connection|socket|transport/iu.test(detail)) return "input-observer-transport";
+    if (/timed out|timeout|deadline/iu.test(detail)) return "input-deadline";
+    return "input-not-settled";
+  }
+  if (/focus|foreground window/iu.test(detail)) return "target-foreground-lost";
+  if (/observer|socket|connection|transport/iu.test(detail)) return "observer-transport";
+  if (/screenshot|screencap|image/iu.test(detail)) return "visual-observation-failed";
+  if (/actionsForState|onActionObserved|configured actions/iu.test(detail)) return "policy-hook-failed";
+  if (/timed out|timeout|deadline/iu.test(detail)) return "operation-deadline";
+  return "unclassified";
+}
+
+export function androidPublicTerminationDetail(
+  termination: ExplorationResult["termination"],
+): string | undefined {
+  if (termination.reason === "target-foreground-lost") {
+    return "Android did not verify the target app as the foreground window after recovery. No input was sent for the unresolved action. Return to the target app, check for a setup or permission prompt, and rerun the scan.";
+  }
+  return termination.detail === undefined
+    ? undefined
+    : `Android traversal stopped at ${termination.reason}; raw device diagnostics were withheld.`;
+}
+
 export function buildAndroidExplorationEvidence(
   result: ExplorationResult,
   targetPackage: string,
@@ -565,13 +605,13 @@ export function buildAndroidExplorationEvidence(
   finalTargetValidationError: string | null,
   scanId = "android-scan",
 ): JsonValue {
+  const publicDetail = androidPublicTerminationDetail(result.termination);
   const persistedTermination = {
     ...result.termination,
-    ...(result.termination.detail === undefined
-      ? {}
-      : {
-          detail: `Android traversal stopped at ${result.termination.reason}; raw device diagnostics were withheld.`,
-        }),
+    ...(result.termination.reason === "driver-error"
+      ? { driverErrorCategory: androidDriverFailureCategory(result.termination.detail) }
+      : {}),
+    ...(publicDetail === undefined ? {} : { detail: publicDetail }),
   };
   const focusStatesById = new Map(result.graph.focus.states.map((state) => [state.id, state]));
   const focusStateIdsByFingerprint = new Map(
@@ -925,7 +965,7 @@ async function inspectWithAapt(
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error);
       if (!/ENOENT|EACCES/iu.test(raw)) {
-        throw new Error("TVDoctor could not read this APK. Verify that the file is a valid Android application package.", { cause: error });
+        throw new Error("UIProof could not read this APK. Verify that the file is a valid Android application package.", { cause: error });
       }
     }
   }
@@ -997,6 +1037,18 @@ export async function androidPreflight(
     const windowsSdk = environment["LOCALAPPDATA"] === undefined
       ? null
       : join(environment["LOCALAPPDATA"], "Android", "Sdk", "platform-tools", executable);
+    // An explicitly requested ADB that does not exist is a user error, not a
+    // cue to silently fall through to another installation. Injected-driver
+    // hosts (tests) bypass filesystem resolution entirely.
+    if (explicitAdbPath !== undefined && dependencies.createDriver === undefined
+      && !(await pathExists(explicitAdbPath))) {
+      return {
+        available: false,
+        adbPath: null,
+        message: `The ADB executable requested with --adb was not found: ${explicitAdbPath}`,
+        devices: [],
+      };
+    }
     if (explicitAdbPath !== undefined && await pathExists(explicitAdbPath)) {
       adbPath = explicitAdbPath;
     } else if (sdkRoot !== undefined && await pathExists(join(sdkRoot, "platform-tools", executable))) {
@@ -1071,7 +1123,7 @@ export async function androidPreflight(
       adbPath,
       message: readyDeviceCount === 0
         ? listedOnlineCount > 0
-          ? `ADB found ${String(listedOnlineCount)} online Android device${listedOnlineCount === 1 ? "" : "s"}, but TVDoctor could not read ${listedOnlineCount === 1 ? "its" : "their"} metadata.`
+          ? `ADB found ${String(listedOnlineCount)} online Android device${listedOnlineCount === 1 ? "" : "s"}, but UIProof could not read ${listedOnlineCount === 1 ? "its" : "their"} metadata.`
           : "ADB is available, but no online Android devices were found."
         : `Found ${String(readyDeviceCount)} online Android device${readyDeviceCount === 1 ? "" : "s"}.`,
       devices,
@@ -1150,20 +1202,6 @@ export interface AndroidSetupDetection {
   readonly controls: readonly AndroidSetupControl[];
 }
 
-function flattenAndroidNodes(
-  nodes: readonly AndroidUiNodeSnapshot[],
-): readonly AndroidUiNodeSnapshot[] {
-  const result: AndroidUiNodeSnapshot[] = [];
-  const pending = [...nodes];
-  while (pending.length > 0 && result.length < 2_048) {
-    const node = pending.shift();
-    if (node === undefined) break;
-    result.push(node);
-    pending.push(...node.children);
-  }
-  return result;
-}
-
 interface AndroidPolicyStateRecord {
   readonly screenStateId: string;
   readonly focusStateId: string;
@@ -1171,7 +1209,6 @@ interface AndroidPolicyStateRecord {
   readonly decisions: readonly AndroidActionDecision[];
   readonly evidence: AndroidCoverageEvidence;
   readonly visualOutcomes: ReadonlyMap<RemoteKey, "changed" | "stable" | "unavailable">;
-  readonly reusedActionIds: ReadonlyMap<string, string>;
 }
 
 export interface AndroidTraversalPolicyRecorder {
@@ -1180,7 +1217,6 @@ export interface AndroidTraversalPolicyRecorder {
   readonly records: readonly AndroidPolicyStateRecord[];
 }
 
-const ANDROID_DPAD_DIRECTIONS = ["UP", "DOWN", "LEFT", "RIGHT"] as const;
 
 function observedPackage(snapshot: StateSnapshot): string | null {
   if (snapshot.location.status !== "available") return null;
@@ -1276,8 +1312,9 @@ export async function androidObserverPreflight(
         detail: "The packaged TVDoctor Observer failed integrity validation.",
       };
     }
-    const packagePath = await runShell(["shell", "pm", "path", "org.tvdoctor.observer"]);
-    if (!/^package:\/data\/app\//mu.test(packagePath)) {
+    // "pm path" exits nonzero for an absent package on API 36.
+    const packages = await runShell(["shell", "pm", "list", "packages", "org.tvdoctor.observer"]);
+    if (!packages.split(/\r?\n/u).includes("package:org.tvdoctor.observer")) {
       return {
         status: "unavailable",
         detail: `TVDoctor Observer is not installed on ${serial}. Start an Android TV scan once to install it, then enable its accessibility access.`,
@@ -1287,8 +1324,7 @@ export async function androidObserverPreflight(
       runShell(["shell", "settings", "get", "secure", "accessibility_enabled"]),
       runShell(["shell", "settings", "get", "secure", "enabled_accessibility_services"]),
     ]);
-    const observerEnabled = enabledFlag.trim() === "1"
-      && enabledServices.toLowerCase().includes("org.tvdoctor.observer");
+    const observerEnabled = isObserverAccessEnabled(enabledFlag, enabledServices);
     return observerEnabled
       ? {
           status: "ok",
@@ -1306,49 +1342,10 @@ export async function androidObserverPreflight(
   }
 }
 
-function accessibilityIsSparse(snapshot: StateSnapshot): boolean {
-  if (snapshot.uiTree.status !== "available") return true;
-  const nodes = flattenAndroidNodes(snapshot.uiTree.value as readonly AndroidUiNodeSnapshot[]);
-  const observedFocusedId = snapshot.focusedElement.status === "available"
-    ? snapshot.focusedElement.value?.stableId
-    : undefined;
-  const focused = nodes.find((node) => node.focused === true)
-    ?? nodes.find((node) => observedFocusedId !== undefined && node.stableId === observedFocusedId);
+function accessibilityIsSparse(focused: AndroidUiNodeSnapshot | undefined): boolean {
   return focused === undefined
     || [focused.name, focused.text, focused.role]
       .every((value) => value === null || value.trim().length === 0);
-}
-
-function adaptiveDirectionalKeys(
-  snapshot: AndroidStateSnapshot,
-): readonly (typeof ANDROID_DPAD_DIRECTIONS)[number][] {
-  if (snapshot.uiTree.status !== "available") return ANDROID_DPAD_DIRECTIONS;
-  const nodes = flattenAndroidNodes(snapshot.uiTree.value);
-  const observedFocusedId = snapshot.focusedElement.status === "available"
-    ? snapshot.focusedElement.value?.stableId
-    : undefined;
-  const focused = nodes.find((node) => node.focused === true)
-    ?? nodes.find((node) => observedFocusedId !== undefined && node.stableId === observedFocusedId);
-  if (focused?.bounds === null || focused?.bounds === undefined) return ANDROID_DPAD_DIRECTIONS;
-  const candidates = nodes.filter((node) => node !== focused
-    && node.visible !== false
-    && node.enabled !== false
-    && node.focusable === true
-    && node.bounds !== null);
-  if (candidates.length === 0) return ANDROID_DPAD_DIRECTIONS;
-  const focusedX = focused.bounds.x + focused.bounds.width / 2;
-  const focusedY = focused.bounds.y + focused.bounds.height / 2;
-  const available = new Set<(typeof ANDROID_DPAD_DIRECTIONS)[number]>();
-  for (const candidate of candidates) {
-    if (candidate.bounds === null) continue;
-    const candidateX = candidate.bounds.x + candidate.bounds.width / 2;
-    const candidateY = candidate.bounds.y + candidate.bounds.height / 2;
-    if (candidateY < focusedY) available.add("UP");
-    if (candidateY > focusedY) available.add("DOWN");
-    if (candidateX < focusedX) available.add("LEFT");
-    if (candidateX > focusedX) available.add("RIGHT");
-  }
-  return ANDROID_DPAD_DIRECTIONS.filter((key) => available.has(key));
 }
 
 function adaptiveDecisionRank(key: RemoteKey): number {
@@ -1363,8 +1360,6 @@ export function createAndroidTraversalPolicyRecorder(input: {
 }): AndroidTraversalPolicyRecorder {
   const records: AndroidPolicyStateRecord[] = [];
   let rootScreenStateId: string | null = null;
-  const adaptiveScreenBacks = new Set<string>();
-  const adaptiveMediaActions = new Map<RemoteKey, string>();
   const visualBaselines = new Map<string, AndroidScreenshotFingerprint>();
   const recordsByFocus = new Map<string, AndroidPolicyStateRecord>();
   return {
@@ -1385,8 +1380,9 @@ export function createAndroidTraversalPolicyRecorder(input: {
       const snapshot = context.snapshot as AndroidStateSnapshot;
       rootScreenStateId ??= context.screenStateId;
       const mediaSession = await input.driver.getActiveMediaSession(input.targetPackage);
+      const observedFocus = observeAndroidPolicyFocus(snapshot);
       let screenshot: AndroidCoverageEvidence["screenshot"] = "not-collected";
-      const sparseAccessibility = accessibilityIsSparse(snapshot);
+      const sparseAccessibility = accessibilityIsSparse(observedFocus.focused);
       let visualEvidenceUsable = true;
       if (sparseAccessibility) {
         const fingerprint = await input.driver.captureScreenshotFingerprint();
@@ -1403,7 +1399,7 @@ export function createAndroidTraversalPolicyRecorder(input: {
         targetPackage: input.targetPackage,
         mediaSession,
         authorisedActionIds: input.authorisedActionIds ?? new Set(),
-      });
+      }, observedFocus);
       const evidenceDecisions: readonly AndroidActionDecision[] = sparseAccessibility && !visualEvidenceUsable
         ? policyDecisions.map((decision) => ({
             ...decision,
@@ -1420,37 +1416,7 @@ export function createAndroidTraversalPolicyRecorder(input: {
               detail: "BACK from the prepared root screen may leave the target app for the Android launcher, so it is not sent automatically.",
             }
           : decision);
-      const adaptiveDirections = new Set(adaptiveDirectionalKeys(snapshot));
-      const reusedActionIds = new Map<string, string>();
-      const decisions = evidenceDecisions.filter((decision) => {
-        if (decision.disposition !== "automatic" && decision.disposition !== "target-boundary") {
-          return true;
-        }
-        if (ANDROID_DPAD_DIRECTIONS.includes(
-          decision.key as (typeof ANDROID_DPAD_DIRECTIONS)[number],
-        )) {
-          return adaptiveDirections.has(decision.key as (typeof ANDROID_DPAD_DIRECTIONS)[number]);
-        }
-        if (decision.key === "BACK") {
-          if (adaptiveScreenBacks.has(context.screenStateId)) {
-            reusedActionIds.set(decision.actionId, "equivalent-screen-back-probe");
-          } else {
-            adaptiveScreenBacks.add(context.screenStateId);
-          }
-          return true;
-        }
-        const mediaAction = !NAVIGATION_KEYS.includes(
-          decision.key as (typeof NAVIGATION_KEYS)[number],
-        );
-        if (!mediaAction) return true;
-        const coveredBy = adaptiveMediaActions.get(decision.key);
-        if (coveredBy !== undefined) {
-          reusedActionIds.set(decision.actionId, coveredBy);
-        } else {
-          adaptiveMediaActions.set(decision.key, decision.actionId);
-        }
-        return true;
-      }).map((decision, index) => ({ decision, index }))
+      const decisions = evidenceDecisions.map((decision, index) => ({ decision, index }))
         .sort((left, right) => (
           adaptiveDecisionRank(left.decision.key) - adaptiveDecisionRank(right.decision.key)
           || left.index - right.index
@@ -1462,7 +1428,6 @@ export function createAndroidTraversalPolicyRecorder(input: {
         snapshot,
         decisions,
         visualOutcomes: new Map(),
-        reusedActionIds,
         evidence: {
           accessibility: snapshot.uiTree.status === "available" ? "available" : "unavailable",
           screenshot,
@@ -1474,7 +1439,6 @@ export function createAndroidTraversalPolicyRecorder(input: {
       return decisions
         .filter((decision) => decision.disposition === "automatic"
           || decision.disposition === "target-boundary")
-        .filter((decision) => !reusedActionIds.has(decision.actionId))
         .map((decision) => decision.key);
     },
   };
@@ -1495,25 +1459,6 @@ export function buildAndroidTraversalLedger(input: {
   for (const record of input.records) {
     for (const decision of record.decisions) {
       const attempt = attempts.get(`${record.focusStateId}\u0000${decision.key}`);
-      const reusedBy = record.reusedActionIds.get(decision.actionId);
-      if (attempt === undefined && reusedBy !== undefined) {
-        entries.push({
-          entryId: `coverage:${record.focusStateId}:${decision.actionId}`,
-          actionId: decision.actionId,
-          screenStateId: record.screenStateId,
-          focusStateId: record.focusStateId,
-          action: decision.key,
-          disposition: "verified-state-reuse",
-          reasonCode: "equivalent-safe-action-reuse",
-          detail: reusedBy.startsWith("equivalent-screen-") || reusedBy.startsWith("equivalent-activity-")
-            ? `Equivalent Android state coverage reused: ${reusedBy}.`
-            : `The same target-owned media-session action was already exercised as ${reusedBy}.`,
-          sourcePackage: observedPackage(record.snapshot),
-          destinationPackage: observedPackage(record.snapshot),
-          evidence: record.evidence,
-        });
-        continue;
-      }
       if (attempt === undefined
         && (decision.disposition === "automatic" || decision.disposition === "target-boundary")) {
         unattemptedSafeActions += 1;
@@ -1591,7 +1536,7 @@ export function classifyAndroidStartup(
   snapshot: AndroidStateSnapshot,
 ): AndroidSetupDetection | null {
   if (snapshot.uiTree.status !== "available") return null;
-  const nodes = flattenAndroidNodes(snapshot.uiTree.value);
+  const nodes = flattenAndroidPolicyNodes(snapshot.uiTree.value);
   const text = nodes.flatMap((node) => [node.name, node.text])
     .filter((value): value is string => value !== null)
     .join(" ")
@@ -1648,14 +1593,14 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
   });
   try {
     const apk = await inspectApk(options.apkPath);
-    if (apk.packageName === null) throw new Error("TVDoctor could not determine the APK package name.");
+    if (apk.packageName === null) throw new Error("UIProof could not determine the APK package name.");
     const packageName = apk.packageName;
     selectedPackage = packageName;
     const component = options.restorationBenchmark?.launchComponent
       ?? apk.leanbackActivity
       ?? apk.launchableActivities.at(0)
       ?? null;
-    const deviceMetadata = await driver.getDeviceMetadata(true);
+    const deviceMetadata = await driver.waitForDeviceReady();
     const platform = classifyAndroidTvPlatform(deviceMetadata, options.platform);
     await driver.install(options.apkPath);
     await driver.launch({
@@ -1677,7 +1622,7 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
           highestSeverity: null,
           reportPath: null,
           details: [
-            `The scan was not started because TVDoctor found a ${setup.kind} screen.`,
+            `The scan was not started because UIProof found a ${setup.kind} screen.`,
             "No application state or permissions were changed.",
           ],
         };
@@ -1689,12 +1634,12 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
         ? await driver.pressSystemSetup(setupKey)
         : await driver.press(setupKey);
       if (setupAction.outcome !== "applied") {
-        throw new Error(`TVDoctor could not safely operate the ${setup.kind} screen: ${setupAction.message ?? setupAction.outcome}.`);
+        throw new Error(`UIProof could not safely operate the ${setup.kind} screen: ${setupAction.message ?? setupAction.outcome}.`);
       }
       const observed = await driver.snapshot();
       preparedSnapshot = observed;
       setup = classifyAndroidStartup(observed);
-      if (setup !== null) throw new Error(`TVDoctor could not safely clear the ${setup.kind} screen.`);
+      if (setup !== null) throw new Error(`UIProof could not safely clear the ${setup.kind} screen.`);
     } else if (setup !== null) {
       return {
         status: "setup-blocker",
@@ -1702,7 +1647,7 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
         highestSeverity: null,
         reportPath: null,
         details: [
-          `The scan was not started because TVDoctor found a ${setup.kind} screen.`,
+          `The scan was not started because UIProof found a ${setup.kind} screen.`,
           "Automation policy was observation-only.",
         ],
       };
@@ -1887,9 +1832,7 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
           safeActions: record.decisions
             .filter((decision) => decision.disposition === "automatic" || decision.disposition === "target-boundary")
             .map((decision) => decision.key),
-          reusedSafeActions: record.decisions
-            .filter((decision) => record.reusedActionIds.has(decision.actionId))
-            .map((decision) => decision.key),
+          reusedSafeActions: [],
         })),
       ));
       await writeFile(benchmarkPath, `${stableJson(benchmarkEvidence)}\n`);
@@ -1966,7 +1909,7 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
           explorer: platform === "fire-tv"
             ? "experimental Fire TV navigation audit"
             : "experimental Android TV navigation audit",
-          driver: "persistent TVDoctor observer v2",
+          driver: "persistent UIProof observer v2",
         },
       },
       coverage: {
@@ -1991,27 +1934,31 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
     });
     const bundle = await writeReportBundle(store, report);
     const severityOrder = ["critical", "high", "medium", "low", "info"] as const;
+    const terminationDetail = androidPublicTerminationDetail(result.termination);
     return {
       status: report.run.status,
       issueCount: issues.length,
       highestSeverity: severityOrder.find((severity) => issues.some((issue) => issue.severity === severity)) ?? null,
       highestVerifiedSeverity: highestVerifiedSeverity(report.issues),
       reportPath: bundle.reportJson.absolutePath,
-      details: complete
+      details: complete && coverageLedger !== null
         ? [
-          "All reachable navigation work was exhausted.",
+          "All safe navigation actions were exhausted.",
+          `Actions requiring manual review (not sent): ${String(coverageLedger.counts["operator-gated"])}.`,
           `Navigation graph JSON: ${join(outputRoot, NAVIGATION_GRAPH_JSON_PATH)}`,
           `Navigation graph: ${join(outputRoot, NAVIGATION_GRAPH_MARKDOWN_PATH)}`,
         ]
         : finalTargetValidationError !== null
           ? [
             "Final target-window validation failed; raw device diagnostics were withheld.",
+            ...(result.termination.reason === "target-foreground-lost" && terminationDetail !== undefined ? [terminationDetail] : []),
             `Navigation graph JSON: ${join(outputRoot, NAVIGATION_GRAPH_JSON_PATH)}`,
             `Navigation graph: ${join(outputRoot, NAVIGATION_GRAPH_MARKDOWN_PATH)}`,
           ]
           : coverageLedger !== null && hasIncompleteSafeCoverage(coverageLedger)
             ? [
               "The Android traversal retained incomplete safe coverage; see android-coverage-ledger.json.",
+              ...(terminationDetail === undefined ? [] : [terminationDetail]),
               `Navigation graph JSON: ${join(outputRoot, NAVIGATION_GRAPH_JSON_PATH)}`,
               `Navigation graph: ${join(outputRoot, NAVIGATION_GRAPH_MARKDOWN_PATH)}`,
             ]
@@ -2037,18 +1984,27 @@ async function runAndroidScan(options: AndroidScanExecutionOptions): Promise<And
           ...(result.termination.restorationRejectionReason === undefined
             ? []
             : [`Restoration rejection: ${result.termination.restorationRejectionReason}.`]),
-          ...(result.termination.detail === undefined ? [] : [result.termination.detail]),
+          ...(terminationDetail === undefined ? [] : [terminationDetail]),
           `Navigation graph JSON: ${join(outputRoot, NAVIGATION_GRAPH_JSON_PATH)}`,
           `Navigation graph: ${join(outputRoot, NAVIGATION_GRAPH_MARKDOWN_PATH)}`,
         ],
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof ObserverAccessRequiredError) {
+      return {
+        status: "setup-blocker",
+        issueCount: 0,
+        highestSeverity: null,
+        reportPath: null,
+        details: [`Enable TVDoctor Observer in Android Accessibility settings on ${options.serial}, then rerun the APK test. Navigation was not tested.`],
+      };
+    }
     return {
       status: "failed",
       issueCount: 0,
       highestSeverity: null,
       reportPath: null,
-      details: ["Android audit failed before a trustworthy report could be produced; raw device diagnostics were withheld."],
+      details: [`Android audit failed before a trustworthy report could be produced. ${friendlyDeviceError(error)}`],
     };
   } finally {
     if (progressTimer !== undefined) clearInterval(progressTimer);

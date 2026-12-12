@@ -23,7 +23,7 @@ export interface QaAcceptOptions {
   readonly executeVerify: (args: readonly string[]) => Promise<{
     readonly exitCode: number; readonly stdout: string;
   }>;
-  /** Public tvdoctor qa URL --output NEW_DIR --json, not a fabricated scan. */
+  /** Public uiproof qa URL --output NEW_DIR --json, not a fabricated scan. */
   readonly executeQa: (args: readonly string[]) => Promise<{
     readonly exitCode: number; readonly stdout: string;
   }>;

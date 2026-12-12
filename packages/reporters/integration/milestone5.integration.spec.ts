@@ -898,7 +898,7 @@ test("M5 preserves three findings with honest confidence and deterministic repla
   });
   page.on("pageerror", (error) => { reportPageErrors.push(error.message); });
   await page.goto(pathToFileURL(bundle.reportHtml.absolutePath).href);
-  await expect(page.locator("h1")).toHaveText("TVDoctor");
+  await expect(page.locator("h1")).toHaveText("UIProof");
   await expect(page.locator("details.issue")).toHaveCount(3);
   await page.locator("details.issue").evaluateAll((elements) => {
     for (const element of elements) (element as HTMLDetailsElement).open = true;
@@ -910,7 +910,7 @@ test("M5 preserves three findings with honest confidence and deterministic repla
     await expect(issuePanel, issue.id).toContainText(issue.expected);
     await expect(issuePanel, issue.id).toContainText(issue.observed);
     await expect(issuePanel, issue.id).toContainText(issue.confidence === "deterministic"
-      ? `tvdoctor replay ${issue.id}`
+      ? `uiproof replay ${issue.id}`
       : "Deterministic replay required.");
     await expect(issuePanel.locator("img"), `${issue.id} screenshot pair`).toHaveCount(2);
   }
@@ -944,10 +944,10 @@ test("M5 preserves three findings with honest confidence and deterministic repla
     expect(markdown).toContain(issue.id);
     expect(aiMarkdown).toContain(issue.id);
     expect(aiMarkdown).toContain(issue.confidence === "deterministic"
-      ? `# TVDoctor Fix Task — ${issue.id}`
-      : `# TVDoctor Review Task — ${issue.id}`);
+      ? `# UIProof Fix Task — ${issue.id}`
+      : `# UIProof Review Task — ${issue.id}`);
     if (issue.confidence === "deterministic") {
-      expect(aiMarkdown).toContain(`tvdoctor replay ${issue.id}`);
+      expect(aiMarkdown).toContain(`uiproof replay ${issue.id}`);
     }
     if (issue.transition === null
       || issue.transition.expectedElement === null

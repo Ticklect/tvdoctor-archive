@@ -417,7 +417,7 @@ export function createStartupBlockerFinding(
     : `${blocker.kind} is focused at startup and prevents bounded exploration from beginning. No consent or persistent state was changed because the caller selected observation-only preparation.`;
   const reason = prepared
     ? "A setup screen is environmental evidence; the selected preparation action sequence, not a single navigation transition, established the auditable start state."
-    : "The caller selected observation-only startup preparation; TVDoctor never chooses or randomly accepts a consent action.";
+    : "The caller selected observation-only startup preparation; UIProof never chooses or randomly accepts a consent action.";
   return {
     issue: {
       id: createSemanticIssueId("SETUP", identity),
@@ -567,9 +567,19 @@ export async function prepareStartup(
     }
 
     options.signal?.throwIfAborted();
-    await reset(resetStrategy, operationOptions);
-    options.signal?.throwIfAborted();
-    const firstReset = await captureStableSnapshot(driver, stability, context);
+    // When no blocker was found, `initial` is already the first stable capture
+    // after a fresh reset and is exactly the prepared state. Reuse that verified
+    // observation as the first reproducibility sample instead of performing a
+    // third reset. A caller-selected setup sequence changes the prepared state,
+    // so that path still needs two new post-policy reset captures below.
+    let firstReset: StableCapture;
+    if (blockers.length === 0) {
+      firstReset = initial;
+    } else {
+      await reset(resetStrategy, operationOptions);
+      options.signal?.throwIfAborted();
+      firstReset = await captureStableSnapshot(driver, stability, context);
+    }
     options.signal?.throwIfAborted();
     await reset(resetStrategy, operationOptions);
     options.signal?.throwIfAborted();

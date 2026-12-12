@@ -103,7 +103,7 @@ function mockDriver(options: {
     launch: vi.fn(async () => { focus = options.initial ?? "Browse"; }),
     press,
     snapshot,
-    getPage: () => ({ screenshot }),
+    getPage: () => ({ url: () => "https://example.test/", screenshot }),
     getLogs: async () => [],
     close,
   } as unknown as PlaywrightWebDriver;
@@ -198,7 +198,7 @@ describe("fresh evidence replay safety", () => {
           return focusedSnapshot("Browse");
         },
         press,
-        getPage: () => ({ screenshot: async () => Uint8Array.from([1]) }),
+        getPage: () => ({ url: () => "https://example.test/", screenshot: async () => Uint8Array.from([1]) }),
         getLogs: async () => [],
         close: async () => undefined,
       } as unknown as PlaywrightWebDriver;

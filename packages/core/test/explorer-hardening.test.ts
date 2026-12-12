@@ -1,5 +1,6 @@
 import {
   availableObservation,
+  unavailableObservation,
   NAVIGATION_KEYS,
   type ActionResult,
   type Capability,
@@ -9,7 +10,7 @@ import {
   type TVDoctorDriver,
   type UiNodeSnapshot,
 } from "@tvdoctor/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   EXPLORATION_BUDGET_PROFILES,
@@ -17,6 +18,7 @@ import {
   pressAndObserve,
   prepareStartup,
 } from "../src/index.js";
+import * as fingerprints from "../src/fingerprint.js";
 
 function node(
   stableId: string,
@@ -205,6 +207,37 @@ describe("M8 explorer hardening", () => {
     expect(focusStableId(first.graph.actions[2]?.beforeSnapshot as StateSnapshot))
       .toBe("defect-confirm");
     expect(first.statistics.repeatedStates).toBeGreaterThan(0);
+  });
+
+  it("normalizes each observation once while resetting the proof on a late focus change", async () => {
+    const initial = carouselSnapshot(1, false, 4);
+    const frames = [initial, ...[1, 2, 2, 2].map((focus) => carouselSnapshot(focus, false, 4))];
+    let nextFrame = 1;
+    const driver: TVDoctorDriver = {
+      capabilities: async () => new Set<Capability>(["remote-input", "ui-tree"]),
+      press: async (key) => ({
+        key, outcome: "applied", timing: { inputSentAtMs: 1 }, postActionSnapshot: initial,
+      }),
+      snapshot: async () => {
+        const frame = frames[nextFrame++];
+        if (frame === undefined) throw new Error("Settling consumed more than five observations.");
+        return frame;
+      },
+    };
+    const normalize = vi.spyOn(fingerprints, "computeSnapshotFingerprint");
+    try {
+      const observe = await pressAndObserve(driver, "RIGHT", {
+        strategy: "stable-snapshot",
+        maxSnapshots: 5,
+        requiredStableSnapshots: 3,
+        wait: async () => undefined,
+      });
+      expect(observe).toMatchObject({ snapshotsCaptured: 4, snapshotsObserved: 5, settled: true });
+      expect(observe.snapshot).toBe(frames[4]);
+      expect(normalize.mock.calls.map(([snapshot]) => frames.indexOf(snapshot))).toEqual([0, 1, 2, 3, 4]);
+    } finally {
+      normalize.mockRestore();
+    }
   });
 
   it("supports bounded stable-snapshot settling and fails closed when it cannot converge", async () => {
@@ -399,6 +432,54 @@ describe("M8 explorer hardening", () => {
     ]));
   });
 
+  it.each(["applied", "inconclusive"] as const)("rejects persistent observer loss after %s input without inventing graph edges", async (outcome) => {
+    const good = carouselSnapshot(0, false, 4);
+    const bad: StateSnapshot = {
+      ...good,
+      location: unavailableObservation("observer lost"),
+      focusedElement: unavailableObservation("observer lost"),
+      uiTree: unavailableObservation("observer lost"),
+    };
+    let lost = false;
+    const press = vi.fn(async (key: RemoteKey): Promise<ActionResult> => {
+      lost = true;
+      return { key, outcome, timing: { inputSentAtMs: 1 } };
+    });
+    const driver: TVDoctorDriver = {
+      capabilities: async () => new Set<Capability>(["remote-input", "ui-tree"]),
+      reset: async () => { lost = false; },
+      snapshot: async () => lost ? bad : good,
+      press,
+    };
+    const result = await explore(driver, {
+      actions: ["RIGHT"],
+      budgets: { maxActions: 4, maxStates: 5, maxDepth: 2, maxDurationMs: 3000 },
+      settling: { strategy: "stable-snapshot", maxSnapshots: 3, requiredStableSnapshots: 2 },
+    });
+    expect(result.termination).toMatchObject({ complete: false, reason: "settling-exhausted" });
+    expect(result.statistics.unsettledActions).toBe(1);
+    expect(press).toHaveBeenCalledTimes(1);
+    expect(result.graph.focus.states).toHaveLength(1);
+    expect(result.graph.focus.transitions).toHaveLength(0);
+    expect(result.graph.screens.transitions).toHaveLength(0);
+  });
+
+  it("requires a new consecutive usable observation streak after observer loss", async () => {
+    const good = carouselSnapshot(0, false, 4);
+    const bad: StateSnapshot = { ...good, focusedElement: unavailableObservation("observer lost") };
+    const snapshots = [good, bad, good, good];
+    const driver: TVDoctorDriver = {
+      capabilities: async () => new Set<Capability>(["remote-input"]),
+      press: async (key) => ({ key, outcome: "inconclusive", timing: { inputSentAtMs: 1 } }),
+      snapshot: async () => snapshots.shift() ?? good,
+    };
+    const result = await pressAndObserve(driver, "RIGHT", {
+      strategy: "stable-snapshot", maxSnapshots: 4, requiredStableSnapshots: 2,
+      equivalent: () => true,
+    });
+    expect(result).toMatchObject({ settled: true, snapshotsObserved: 4, actionResult: { outcome: "applied" } });
+  });
+
   it("recovers a delivered inconclusive action when stable snapshots subsequently converge", async () => {
     const transient = carouselSnapshot(1, false, 4);
     const stable = carouselSnapshot(2, false, 4);
@@ -438,6 +519,20 @@ describe("M8 explorer hardening", () => {
     expect(observation.snapshot).toBe(stable);
   });
 
+  it("does not treat a popup as recovered by stable snapshots in the original tab", async () => {
+    const snapshot = vi.fn(async () => carouselSnapshot(1, false, 4));
+    const driver: TVDoctorDriver = {
+      capabilities: async () => new Set<Capability>(["remote-input"]),
+      snapshot,
+      press: async (key) => ({
+        key, outcome: "inconclusive", failureCode: "web-popup-outside-scope",
+        timing: { inputSentAtMs: 1 },
+      }),
+    };
+    await expect(pressAndObserve(driver, "RIGHT", { strategy: "stable-snapshot" })).rejects.toThrow();
+    expect(snapshot).not.toHaveBeenCalled();
+  });
+
   it("keeps a configured repeated-group representative in the expanded graph", async () => {
     const result = await explore(new CarouselDriver(8), {
       profile: "quick",
@@ -453,10 +548,12 @@ describe("M8 explorer hardening", () => {
     });
 
     const rootId = result.graph.focus.states[0]?.id;
-    expect(result.termination.complete).toBe(true);
+    expect(result.termination).toMatchObject({ complete: false, reason: "repetition-deferred" });
     expect(result.statistics.deferredStates).toBeGreaterThan(0);
     expect(rootId).toBeDefined();
     expect(result.graph.actions.some((action) => action.fromFocusStateId === rootId)).toBe(true);
+    expect(result.graph.actions[0]?.toFocusStateId).toBeNull();
+    expect(result.graph.focus.transitions).toHaveLength(0);
   });
 
   it("rejects unsafe hardening configuration before driver work", async () => {
@@ -591,12 +688,14 @@ class StartupConsentDriver implements TVDoctorDriver {
 
 class CleanStartupDriver implements TVDoctorDriver {
   readonly pressed: RemoteKey[] = [];
+  resetCount = 0;
 
   async capabilities() {
     return new Set<Capability>(["remote-input", "ui-tree"]);
   }
 
   async reset() {
+    this.resetCount += 1;
     return undefined;
   }
 
@@ -700,6 +799,7 @@ describe("startup preparation", () => {
 
     expect(result.status).toBe("ready");
     expect(driver.pressed).toEqual([]);
+    expect(driver.resetCount).toBe(2);
     expect(result.steps.some((step) => step.operation === "policy-action")).toBe(false);
   });
 

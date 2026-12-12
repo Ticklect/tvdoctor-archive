@@ -8,12 +8,12 @@ currently promises this behavior. Confirm your checkout lists the option in
 The initial scope is **sequential browser keyboard focus navigation**. Run:
 
 ```sh
-npm run tvdoctor -- scan http://127.0.0.1:3000 --input keyboard --mode quick
+npm run uiproof -- scan http://127.0.0.1:3000 --input keyboard --mode quick
 ```
 
 This is a working source-checkout interface, **not a command in the published
 v0.1.0 ZIP**. In an older checkout without `--input`, the command is unavailable.
-The existing `tvdoctor scan URL` path continues to
+The existing `uiproof scan URL` path continues to
 explore TV remote/D-pad navigation.
 
 ## Initial behavior
@@ -50,8 +50,8 @@ the matching Chromium runtime:
 ```sh
 npm ci
 npm run build
-npm run tvdoctor -- setup
-npm run tvdoctor -- scan --help
+npm run uiproof -- setup
+npm run uiproof -- scan --help
 ```
 
 Point it at an application you are authorised to test,

@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#08111c" />
+    <meta name="description" content="A controlled streaming UI playground with intentional keyboard and mobile layout defects." />
+    <title>Northstar Play — Navigation defect playground</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, "Segoe UI", system-ui, sans-serif;
+        font-synthesis: none;
+        --canvas: #08111c;
+        --soft: #a2b4c6;
+        --line: rgba(192, 217, 238, .15);
+        --mint: #b3ffc6;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--canvas); color: #f4f9ff; }
+      button, a { font: inherit; }
+      button { cursor: pointer; }
+      button:focus-visible, a:focus-visible { outline: 3px solid var(--mint); outline-offset: 5px; }
+      [hidden] { display: none !important; }
+      .app-shell { position: relative; width: 100%; max-width: 1540px; margin-inline: auto; padding: 0 clamp(20px, 4.1vw, 76px) 80px; }
+      .masthead { display: flex; justify-content: space-between; align-items: center; min-height: 105px; gap: 18px; border-bottom: 1px solid var(--line); }
+      .brand { display: flex; align-items: center; gap: 12px; font-size: 23px; font-weight: 850; letter-spacing: -.07em; white-space: nowrap; }
+      .brand-mark { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 11px; background: var(--mint); color: #10291c; font-weight: 950; font-size: 23px; transform: rotate(-9deg); }
+      .masthead-right { display: flex; align-items: center; gap: 12px; }
+      .nav-label { color: var(--soft); font-size: 12px; text-transform: uppercase; letter-spacing: .18em; font-weight: 800; }
+      .icon-button { border: 1px solid rgba(225,244,255,.24); border-radius: 999px; padding: 12px 18px; background: rgba(255,255,255,.065); color: #f1faff; font-weight: 760; font-size: 13px; }
+      .avatar { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: #d5c2ff; color: #312b57; font-weight: 800; }
+      .demo-banner { display: flex; align-items: center; gap: 15px; margin-top: 22px; color: #bdd2e3; font-size: 12px; letter-spacing: .015em; }
+      .demo-banner strong { display: inline-block; color: #172918; background: var(--mint); padding: 7px 11px; border-radius: 6px; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+      body[data-mode="fixed"] .demo-banner strong { background: #d3e5ff; color: #152b47; }
+      .feature { position: relative; display: flex; min-height: 430px; align-items: center; margin-top: 24px; padding: clamp(28px, 5vw, 74px); isolation: isolate; overflow: hidden; border: 1px solid #2d4855; border-radius: 24px; background: #13313b; }
+      .feature::before { content: ""; position: absolute; inset: 0; z-index: -2; background: radial-gradient(ellipse at 83% 42%, #50aa94 0%, transparent 33%), radial-gradient(ellipse at 70% 75%, #144c55 0%, transparent 54%), linear-gradient(110deg, #081721 24%, #15303d 100%); }
+      .feature::after { content: ""; position: absolute; right: -3%; bottom: -53%; z-index: -1; width: min(64vw, 720px); aspect-ratio: 1; border: 80px solid rgba(174, 255, 202, .08); border-radius: 50%; box-shadow: 0 0 0 63px rgba(21,98,96,.17), 0 0 0 135px rgba(174,255,202,.045); }
+      .feature-copy { max-width: 590px; }
+      .eyebrow { margin: 0 0 15px; color: var(--mint); font-size: 12px; font-weight: 800; letter-spacing: .22em; text-transform: uppercase; }
+      h1 { margin: 0; font-weight: 880; font-size: clamp(49px, 6.5vw, 91px); letter-spacing: -.075em; line-height: .97; }
+      .feature-description { max-width: 440px; color: #c2d9df; line-height: 1.65; font-size: 15px; }
+      .feature-meta { color: #a9e0d6; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .12em; }
+      .feature-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 25px; }
+      .btn-primary, .btn-secondary { border: 1px solid transparent; border-radius: 10px; min-height: 49px; padding: 13px 21px; font-weight: 800; font-size: 13px; }
+      .btn-primary { background: var(--mint); color: #0e2719; }
+      .btn-secondary { background: rgba(248,255,255,.11); border-color: rgba(255,255,255,.2); color: #f7fbff; }
+      .section-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin: 41px 0 18px; }
+      .section-heading h2 { margin: 0; font-size: 21px; letter-spacing: -.035em; }
+      .section-heading span { color: #8ba6b6; font-size: 12px; }
+      .poster-scroller { width: 100%; overflow: visible; }
+      .poster-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+      .poster { min-width: 0; min-height: 235px; border: 1px solid #355263; border-radius: 14px; overflow: hidden; text-align: left; color: white; padding: 0; background: #142e3e; }
+      .poster-art { display: flex; flex-direction: column; justify-content: end; min-height: 178px; padding: 22px; overflow: hidden; position: relative; }
+      .poster-art::before { content: ""; position: absolute; width: 150px; height: 150px; border: 28px solid rgba(255,255,255,.12); border-radius: 50%; top: -62px; right: -46px; }
+      .poster-art strong { position: relative; font-size: clamp(21px, 2.1vw, 30px); max-width: 190px; line-height: 1.05; letter-spacing: -.06em; }
+      .poster-art small { position: relative; font-size: 9px; letter-spacing: .22em; font-weight: 750; margin-bottom: 8px; }
+      .poster:nth-child(1) .poster-art { background: linear-gradient(145deg, #104c62, #249fa2); }
+      .poster:nth-child(2) .poster-art { background: linear-gradient(145deg, #5e395a, #c77b81); }
+      .poster:nth-child(3) .poster-art { background: linear-gradient(145deg, #3e3f65, #788ebd); }
+      .poster:nth-child(4) .poster-art { background: linear-gradient(145deg, #445127, #a6a656); }
+      .poster-footer { display: flex; align-items: center; justify-content: space-between; padding: 15px; font-size: 12px; font-weight: 750; }
+      .poster-footer span:last-child { color: #b3cad8; font-weight: 550; font-size: 11px; }
+      .focus-telemetry { color: #a3baca; background: #0d1a28; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-top: 28px; font-size: 12px; }
+      .focus-telemetry strong { color: #effaff; }
+      .modal-layer { position: fixed; inset: 0; display: grid; place-items: center; z-index: 10; padding: 18px; }
+      .veil { position: absolute; inset: 0; background: rgba(3,9,17,.73); backdrop-filter: blur(10px); }
+      .dialog { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); width: min(780px, 100%); max-height: calc(100dvh - 36px); overflow: auto; background: #132433; box-shadow: 0 45px 120px #000b; border: 1px solid #415466; border-radius: 22px; }
+      .dialog-art { position: relative; display: flex; min-height: 425px; flex-direction: column; justify-content: space-between; padding: 30px; background: radial-gradient(circle at 57% 48%, #9ddab8 0 13%, #3b7c82 14% 32%, #193e54 33% 51%, #112a40 52%); overflow: hidden; }
+      .dialog-art::before { content: ""; position: absolute; width: 250px; height: 250px; border: 2px solid rgba(214,255,248,.25); border-radius: 50%; left: 10%; top: 12%; box-shadow: 0 0 0 50px rgba(155,243,211,.07), 0 0 0 102px rgba(187,242,255,.07); }
+      .dialog-art-top, .dialog-art-bottom { position: relative; z-index: 1; }
+      .dialog-art-top { letter-spacing: .22em; font-size: 10px; font-weight: 800; }
+      .dialog-art-bottom { font-size: clamp(34px, 4vw, 51px); letter-spacing: -.075em; line-height: 1; font-weight: 890; }
+      .dialog-content { display: flex; flex-direction: column; align-items: start; justify-content: center; padding: 42px; }
+      .dialog-tag { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 19px; color: var(--mint); font-size: 11px; text-transform: uppercase; letter-spacing: .13em; font-weight: 800; }
+      .dialog-tag::before { content: ""; width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
+      .dialog h2 { font-size: clamp(32px, 4vw, 47px); line-height: 1.08; letter-spacing: -.065em; margin: 0 0 18px; }
+      .dialog p { line-height: 1.65; color: #bad0dd; font-size: 14px; margin: 0 0 22px; }
+      .dialog .btn-primary { width: 100%; }
+      .mode-link { color: #c6def0; font-size: 12px; margin: 18px 0 0; text-underline-offset: 4px; }
+      .dialog-close { margin-top: 20px; background: transparent; color: #e5f1f9; border: 1px solid #547082; border-radius: 9px; padding: 12px; width: 100%; font-size: 13px; }
+      .dialog-footnote { color: #89a3b4; font-size: 10px; line-height: 1.5; margin-top: 19px; }
+      @media (max-width: 700px) {
+        .masthead { min-height: 79px; }
+        .nav-label, .avatar { display: none; }
+        .feature { min-height: 340px; }
+        .feature::after { right: -80%; }
+        .dialog { grid-template-columns: 1fr; }
+        .dialog-art { min-height: 158px; padding: 20px; }
+        .dialog-art::before { left: auto; right: 0; top: -80px; }
+        .dialog-art-bottom { font-size: 31px; }
+        .dialog-content { padding: 28px; }
+        .dialog h2 { font-size: 34px; }
+      }
+      @media (max-width: 640px) {
+        .feature { margin-top: 15px; padding: 30px; }
+        h1 { font-size: 58px; }
+        .section-heading { align-items: start; }
+        .section-heading span { max-width: 120px; text-align: right; }
+        body[data-mode="broken"] .poster-row { min-width: 960px; }
+        body[data-mode="fixed"] .poster-scroller { overflow-x: auto; overscroll-behavior-x: contain; padding: 4px 4px 15px; }
+        body[data-mode="fixed"] .poster-row { display: flex; width: max-content; }
+        body[data-mode="fixed"] .poster { width: 225px; flex: none; }
+      }
+    </style>
+  </head>
+  <body data-mode="broken">
+    <!-- Intentional source-order defect: a live aria-modal dialog is followed by focusable page controls. -->
+    <div id="modal-layer" class="modal-layer">
+      <div class="veil" aria-hidden="true"></div>
+      <section class="dialog" id="welcome-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-description">
+        <div class="dialog-art" aria-hidden="true">
+          <span class="dialog-art-top">NORTHSTAR ORIGINALS / 001</span>
+          <span class="dialog-art-bottom">BEYOND<br />THE SIGNAL.</span>
+        </div>
+        <div class="dialog-content">
+          <span class="dialog-tag" id="mode-label">Seeded issue mode</span>
+          <h2 id="dialog-title">There’s more to discover.</h2>
+          <p id="dialog-description">Your next watch is waiting. This is a controlled demo with deliberate navigation defects so you can see what a scan actually observes.</p>
+          <button id="dialog-play" class="btn-primary" type="button">Browse the collection →</button>
+          <a id="mode-link" class="mode-link" href="./navigation-playground.html?fixed=1">Switch to repaired example</a>
+          <button id="dialog-close" class="dialog-close" type="button">Maybe later</button>
+          <span class="dialog-footnote">The dialog starts open so a Tab scan can reproduce the seeded focus defect.</span>
+        </div>
+      </section>
+    </div>
+
+    <main id="app-shell" class="app-shell">
+      <header class="masthead">
+        <div class="brand" aria-label="Northstar Play">
+          <span class="brand-mark" aria-hidden="true">N</span>
+          <span>northstar<span style="color: var(--mint)">.</span>play</span>
+        </div>
+        <div class="masthead-right">
+          <span class="nav-label">Originals · Series · Films</span>
+          <button id="open-dialog" class="icon-button" type="button">Explore picks</button>
+          <span class="avatar" aria-hidden="true">JD</span>
+        </div>
+      </header>
+      <div class="demo-banner" role="status">
+        <strong id="banner-mode">Seeded demo</strong>
+        <span id="banner-description">Controlled local fixture · Focus escape and narrow-screen overflow are intentional</span>
+      </div>
+      <section class="feature" aria-labelledby="feature-title">
+        <div class="feature-copy">
+          <p class="eyebrow">Northstar original series</p>
+          <h1 id="feature-title">THE<br />LAST LIGHT</h1>
+          <p class="feature-description">When the coast goes quiet, one signal keeps the city awake. A mystery told across the edge of the known world.</p>
+          <p class="feature-meta">2026 · Mystery / Adventure · 8 episodes</p>
+          <div class="feature-actions">
+            <button id="feature-play" class="btn-primary" type="button">▶ Play episode</button>
+            <button id="feature-info" class="btn-secondary" type="button">More information</button>
+          </div>
+        </div>
+      </section>
+      <section aria-labelledby="rail-heading">
+        <div class="section-heading">
+          <h2 id="rail-heading">Made for your evening</h2>
+          <span>Curated picks / 04</span>
+        </div>
+        <div class="poster-scroller" aria-label="Browse featured series">
+          <div class="poster-row">
+            <button class="poster" type="button" data-title="Deep Current">
+              <span class="poster-art"><small>ORIGINAL SERIES</small><strong>Deep<br />Current</strong></span>
+              <span class="poster-footer"><span>Deep Current</span><span>6 episodes</span></span>
+            </button>
+            <button class="poster" type="button" data-title="Parallel Hearts">
+              <span class="poster-art"><small>LIMITED SERIES</small><strong>Parallel<br />Hearts</strong></span>
+              <span class="poster-footer"><span>Parallel Hearts</span><span>Film</span></span>
+            </button>
+            <button class="poster" type="button" data-title="Blue Hour">
+              <span class="poster-art"><small>NEW THIS WEEK</small><strong>Blue<br />Hour</strong></span>
+              <span class="poster-footer"><span>Blue Hour</span><span>4 episodes</span></span>
+            </button>
+            <button class="poster" type="button" data-title="Wild Season">
+              <span class="poster-art"><small>DOCUMENTARY</small><strong>Wild<br />Season</strong></span>
+              <span class="poster-footer"><span>Wild Season</span><span>Film</span></span>
+            </button>
+          </div>
+        </div>
+      </section>
+      <p class="focus-telemetry" aria-live="polite">Demo interaction: <strong id="interaction-status">The welcome dialog is open.</strong></p>
+    </main>
+
+    <script>
+      (() => {
+        const fixed = new URLSearchParams(location.search).get('fixed') === '1';
+        document.body.dataset.mode = fixed ? 'fixed' : 'broken';
+        const app = document.getElementById('app-shell');
+        const layer = document.getElementById('modal-layer');
+        const dialog = document.getElementById('welcome-dialog');
+        const first = document.getElementById('dialog-play');
+        const last = document.getElementById('dialog-close');
+        const trigger = document.getElementById('open-dialog');
+        const status = document.getElementById('interaction-status');
+        const modeLink = document.getElementById('mode-link');
+        document.getElementById('mode-label').textContent = fixed ? 'Repaired mode' : 'Seeded issue mode';
+        document.getElementById('banner-mode').textContent = fixed ? 'Repaired demo' : 'Seeded demo';
+        document.getElementById('banner-description').textContent = fixed
+          ? 'Controlled local fixture · Modal focus is contained and mobile rail scrolling is bounded'
+          : 'Controlled local fixture · Focus escape and narrow-screen overflow are intentional';
+        modeLink.href = fixed ? './navigation-playground.html' : './navigation-playground.html?fixed=1';
+        modeLink.textContent = fixed ? 'Switch to seeded defects' : 'Switch to repaired example';
+        function openDialog() {
+          layer.hidden = false;
+          if (fixed) app.inert = true;
+          last.focus();
+          status.textContent = 'Welcome dialog open.';
+        }
+        function closeDialog(message) {
+          layer.hidden = true;
+          app.inert = false;
+          trigger.focus();
+          status.textContent = message;
+        }
+        trigger.addEventListener('click', openDialog);
+        first.addEventListener('click', () => closeDialog('Collection opened in this local demo.'));
+        last.addEventListener('click', () => closeDialog('Dialog dismissed.'));
+        document.getElementById('feature-play').addEventListener('click', () => { status.textContent = 'Playing preview is simulated in this demo.'; });
+        document.getElementById('feature-info').addEventListener('click', () => { status.textContent = 'The Last Light · 8 episode mystery series.'; });
+        document.querySelectorAll('.poster').forEach((poster) => {
+          poster.addEventListener('click', () => { status.textContent = poster.dataset.title + ' selected.'; });
+        });
+        document.addEventListener('keydown', (event) => {
+          if (layer.hidden) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            closeDialog('Dialog closed with Escape.');
+          }
+          if (!fixed || event.key !== 'Tab') return;
+          const focusables = [...dialog.querySelectorAll('button:not([disabled]), a[href]')];
+          const current = document.activeElement;
+          if (event.shiftKey && current === focusables[0]) {
+            event.preventDefault();
+            focusables[focusables.length - 1].focus();
+          } else if (!event.shiftKey && current === focusables[focusables.length - 1]) {
+            event.preventDefault();
+            focusables[0].focus();
+          } else if (!focusables.includes(current)) {
+            event.preventDefault();
+            focusables[0].focus();
+          }
+        });
+        openDialog();
+      })();
+    </script>
+  </body>
+</html>

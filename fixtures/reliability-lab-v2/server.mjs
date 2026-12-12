@@ -74,7 +74,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.
   const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid TVDOCTOR_LAB_V2_PORT");
   const lab = await startLabV2({ port });
-  process.stdout.write("TVDoctor lab v2: " + lab.origin + "/knowledge\n");
+  process.stdout.write("UIProof lab v2: " + lab.origin + "/knowledge\n");
   const stop = () => { void lab.close(); };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);

@@ -5,7 +5,6 @@ import {
 import type {
   ActionResult,
   LogEntry,
-  RemoteKey,
   TVDoctorIssue,
 } from "@tvdoctor/protocol";
 import { PROTOCOL_VALIDATION_LIMITS } from "@tvdoctor/protocol";
@@ -347,10 +346,4 @@ export function consoleErrorIssue(entry: LogEntry, occurrence: number): TVDoctor
       "No remote sequence was proven to cause this log entry; it may have occurred during startup.",
     ),
   };
-}
-
-export function exactRemoteObservation(
-  sequence: readonly RemoteKey[],
-): readonly RemoteKey[] {
-  return [...sequence];
 }

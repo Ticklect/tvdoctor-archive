@@ -347,12 +347,14 @@ test("stays bounded and observes navigation through a continuously replaced rail
         ? state.representativeSnapshot.focusedElement.value?.stableId
         : undefined
     ));
+    console.log(JSON.stringify({ fixture: "dynamic-rail", termination: result.termination, statistics: result.statistics, focusIds }));
     expect(result.statistics.elapsedMs).toBeLessThan(25_000);
     expect(focusIds).toEqual(expect.arrayContaining([
       "rail-0",
     ]));
     expect(result.statistics.compressedStates).toBeGreaterThan(0);
-    expect(result.termination).toMatchObject({ complete: true });
+    expect(result.statistics.deferredStates).toBeGreaterThan(0);
+    expect(result.termination).toMatchObject({ reason: "repetition-deferred", complete: false });
   } finally {
     await driver.close();
   }

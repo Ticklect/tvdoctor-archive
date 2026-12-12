@@ -6,6 +6,7 @@ import type {
 } from "@tvdoctor/protocol";
 import type { ExplorationResult } from "./explorer-contracts.js";
 import type { MatchConfidence } from "./fingerprint.js";
+import type { FocusState } from "./graph.js";
 import {
   NAVIGATION_DIAGNOSTIC_RULES,
   type NavigationDiagnosticClassification,
@@ -15,13 +16,14 @@ import {
 } from "./navigation-diagnostics.js";
 import { diagnoseNavigation } from "./navigation-diagnostics.js";
 import {
+  compareRemoteKeyPaths,
   compareText,
   coverageSummary,
+  indexAppliedActions,
   observedCycles,
   shortestKnownPath,
   stableFocusKey,
   stableScreenKey,
-  verifiedPathsToFocus,
   type NavigationFocusGraphCoverageSummary,
   type NavigationFocusGraphCycle,
 } from "./navigation-focus-graph-analysis.js";
@@ -212,14 +214,7 @@ function elementMetadata(target: FocusTarget): NavigationElementMetadata {
   };
 }
 
-function focusObservation(
-  result: ExplorationResult,
-  focusStateId: string,
-): NavigationFocusObservation {
-  const state = result.graph.focus.states.find((candidate) => candidate.id === focusStateId);
-  if (state === undefined) {
-    throw new Error(`Navigation graph references unknown focus state ${focusStateId}.`);
-  }
+function focusObservation(state: FocusState): NavigationFocusObservation {
   const observation = state.representativeSnapshot.focusedElement;
   if (observation.status === "unavailable") {
     return {
@@ -249,8 +244,7 @@ function shortestPathFirst(
   left: NavigationFocusGraphTransition,
   right: NavigationFocusGraphTransition,
 ): number {
-  return left.reproductionPath.length - right.reproductionPath.length
-    || compareText(JSON.stringify(left.reproductionPath), JSON.stringify(right.reproductionPath));
+  return compareRemoteKeyPaths(left.reproductionPath, right.reproductionPath);
 }
 
 function problemKind(finding: NavigationDiagnosticFinding): NavigationFocusGraphProblemKind | null {
@@ -380,6 +374,10 @@ export function createNavigationFocusGraph(
   const focusKeyById = new Map(
     result.graph.focus.states.map((state) => [state.id, state.stateFingerprint]),
   );
+  const focusById = new Map<string, FocusState>();
+  for (const state of result.graph.focus.states) {
+    if (!focusById.has(state.id)) focusById.set(state.id, state);
+  }
 
   const screens = result.graph.screens.states.map((screen): NavigationFocusGraphScreen => ({
     key: screen.fingerprint.value,
@@ -397,7 +395,7 @@ export function createNavigationFocusGraph(
     focusFingerprint: focus.fingerprint.value,
     confidence: focus.confidence,
     firstSeenPath: focus.discoveredBy,
-    observation: focusObservation(result, focus.id),
+    observation: focusObservation(focusById.get(focus.id) ?? focus),
   })).sort((left, right) => compareText(left.key, right.key));
 
   const transitionByKey = new Map<string, NavigationFocusGraphTransition>();
@@ -479,14 +477,17 @@ export function createNavigationFocusGraphV2(
   const focusStateByKey = new Map(
     result.graph.focus.states.map((state) => [state.stateFingerprint, state]),
   );
+  const { pathsByDestination, keysBySource } = indexAppliedActions(result.graph.actions);
   const focusTargets = v1.focusTargets.map((target): NavigationFocusGraphV2Target => {
     const state = focusStateByKey.get(target.key);
     if (state === undefined) {
       throw new Error(`Navigation graph references unknown focus key ${target.key}.`);
     }
+    const observedPath = pathsByDestination.get(state.id);
     return {
       ...target,
-      shortestKnownPath: shortestKnownPath(verifiedPathsToFocus(result, state.id, state.discoveredBy)),
+      shortestKnownPath: shortestKnownPath(observedPath === undefined
+        ? [state.discoveredBy] : [state.discoveredBy, observedPath]),
     };
   });
   const shortestPathByFocusKey = new Map(
@@ -507,6 +508,7 @@ export function createNavigationFocusGraphV2(
     v1.configuredActions,
     focusKeyById,
     v1.transitions.length,
+    keysBySource,
   );
   return {
     ...v1,

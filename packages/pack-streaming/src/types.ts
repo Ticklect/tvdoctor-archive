@@ -143,6 +143,8 @@ export interface StreamingPointerProbe {
 
 export interface StreamingPackOptions {
   readonly budgets?: Partial<StreamingPackBudgets>;
+  /** Cancels the entire pack, including prepared-state restoration. */
+  readonly signal?: AbortSignal;
   readonly resetStrategy?: ResetStrategy;
   readonly restoreInitialState?: (options?: DriverOperationOptions) => Promise<void>;
   readonly pointerProbe?: StreamingPointerProbe;
@@ -151,6 +153,7 @@ export interface StreamingPackOptions {
 
 export type StreamingPackTerminationReason =
   | "complete"
+  | "cancelled"
   | "max-actions"
   | "max-states"
   | "max-local-depth"

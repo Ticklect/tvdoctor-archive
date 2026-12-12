@@ -1,7 +1,7 @@
 # Controlled fixture validation
 
 `fixtures/broken-streaming-web` contains Northstar, an original ten-foot web UI
-with deliberately seeded defects. It validates that TVDoctor can discover remote
+with deliberately seeded defects. It validates that UIProof can discover remote
 paths and identify known failures without reading a stored route or fixture
 metadata. It also supports demonstrations, stress controls, and baseline
 regressions. It is not an example of a correct TV application.
@@ -44,7 +44,7 @@ policy withholds profile actions, so the default audit can report unverified
 SELECT edges on that dialog. To exercise those edges in a local fixture scan:
 
 ```sh
-npm run tvdoctor -- scan http://127.0.0.1:5173/ --mode deep --fixture-profile-select
+npm run uiproof -- scan http://127.0.0.1:5173/ --mode deep --fixture-profile-select
 ```
 
 Start the fixture first with `npm run fixture:dev`. The flag is accepted only

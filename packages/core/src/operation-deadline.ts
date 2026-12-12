@@ -18,6 +18,25 @@ function validTimeout(timeoutMs: number): void {
   }
 }
 
+/** Shared race: run operation, reject with makeError() if the timer wins. */
+export async function raceWithTimeout<T>(
+  timeoutMs: number,
+  operation: () => T | Promise<T>,
+  makeError: () => Error,
+): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(operation),
+      new Promise<T>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(makeError()), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+  }
+}
+
 export async function runWithOperationDeadline<T>(
   options: OperationDeadlineOptions,
   operation: (signal: AbortSignal) => Promise<T>,

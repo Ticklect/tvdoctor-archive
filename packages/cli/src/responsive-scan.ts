@@ -315,7 +315,10 @@ async function observeLayout(page: Page, elementLimit: number, findingLimit: num
           && Number.isFinite(rect.top) && Number.isFinite(rect.right) && Number.isFinite(rect.bottom)
           && rect.right > 5 && rect.left < viewportWidth - 5
           && rect.bottom > 5 && rect.top < window.innerHeight - 5) {
-          let eligible = !element.matches(":disabled, [aria-disabled='true'], [aria-hidden='true'], [inert]");
+          // Chromium can return a nonempty rect inside a collapsed <details>.
+          // Keep the DOM index stable, but only hit-test rendered controls.
+          let eligible = element.checkVisibility()
+            && !element.matches(":disabled, [aria-disabled='true'], [aria-hidden='true'], [inert]");
           let ancestor: Element | null = element;
           let steps = 0;
           let clipLeft = -Infinity;

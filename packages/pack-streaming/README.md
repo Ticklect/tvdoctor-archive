@@ -1,6 +1,6 @@
 # `@tvdoctor/pack-streaming`
 
-Platform-neutral semantic streaming and player journey pack for TVDoctor.
+Platform-neutral semantic streaming and player journey pack for UIProof.
 
 The pack drives a `TVDoctorDriver` with remote-style input and discovers a bounded journey through content details, playback, player controls, settings, captions, and Caption Appearance. It reports deterministic player, caption-selection, remote-reachability, and pointer-only findings only when the required observations are available.
 

@@ -290,7 +290,7 @@ describe("secure artifact storage", () => {
     expect(await readFile(bundle.ciSummaryMarkdown?.absolutePath ?? "", "utf8"))
       .toContain("Policy: fail on **VERIFIED high**");
     expect(await readFile(bundle.junitXml?.absolutePath ?? "", "utf8"))
-      .toContain('<testsuite name="TVDoctor"');
+      .toContain('<testsuite name="UIProof"');
   });
 
   it("publishes non-overwrite files with atomic no-clobber semantics", async () => {
@@ -305,6 +305,16 @@ describe("secure artifact storage", () => {
     expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((outcome) => outcome.status === "rejected")).toHaveLength(1);
     expect(["first", "second"]).toContain(await readFile(join(root, "race.txt"), "utf8"));
+  });
+
+  it("publishes concurrent distinct files under a new shared parent", async () => {
+    const root = await temporaryDirectory("concurrent-parent");
+    const store = await createArtifactStore(root);
+    const names = Array.from({ length: 16 }, (_, index) => `new/nested/${String(index)}.txt`);
+    await Promise.all(names.map((name) => store.writeBundleFile(name, name)));
+    for (const name of names) {
+      expect(await readFile(join(root, name), "utf8")).toBe(name);
+    }
   });
 
   it("removes a stale completeness marker before an overwrite can fail", async () => {

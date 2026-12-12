@@ -123,7 +123,7 @@ export function addDirectionalAsymmetryFindings(
         classification,
         "medium",
         "Opposite directional inputs are asymmetric",
-        "TVDoctor directly observed a directional move and then the opposite direction from its destination, but the second move did not return to the original focus target. This is a review signal, not proof that inverse navigation was intended.",
+        "UIProof directly observed a directional move and then the opposite direction from its destination, but the second move did not return to the original focus target. This is a review signal, not proof that inverse navigation was intended.",
         reverse.fromScreenStateId,
         `${inverse} may return to ${elementLabel(expectedElement) ?? "the prior focus target"}.`,
         `${inverse} moved to ${elementLabel(observedElement) ?? "a different focus target"}.`,

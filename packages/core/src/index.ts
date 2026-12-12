@@ -18,5 +18,6 @@ export * from "./operation-deadline.js";
 export * from "./replay.js";
 export * from "./sequence-minimizer.js";
 export * from "./semantic-issue-id.js";
+export * from "./semantic-tree.js";
 export * from "./startup.js";
 export * from "./verified-path.js";

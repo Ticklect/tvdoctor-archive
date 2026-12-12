@@ -1,6 +1,6 @@
 # @tvdoctor/reporters
 
-Deterministic, local-first report and evidence bundle generation for TVDoctor.
+Deterministic, local-first report and evidence bundle generation for UIProof.
 
 The package does not launch a browser or send remote input. Callers supply a
 validated run model and already captured evidence. All files are generated under
@@ -82,7 +82,7 @@ optional portable replay YAML files. Target
 application strings are treated as untrusted data, redacted where practical,
 HTML-escaped, and placed in inert Markdown data blocks.
 
-`tvdoctor replay` executes the report's original sequence. A recorded minimized
+`uiproof replay` executes the report's original sequence. A recorded minimized
 sequence is rendered separately as a candidate and is never presented as the
 executed M5 replay path. AI fix tasks are emitted only for deterministic issues
 with deterministic reproduction confidence, deterministic-failure evidence,

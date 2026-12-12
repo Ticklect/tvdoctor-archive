@@ -265,6 +265,12 @@ function assertReportCrossLinks(report: TVDoctorReportV1): void {
     availableByPath.set(artifact.path, artifact);
     if (owner !== undefined) ownerByPath.set(artifact.path, owner);
   }
+  const replaysByIssueId = new Map<string, TVDoctorReportV1["replays"][number][]>();
+  for (const replay of report.replays) {
+    const grouped = replaysByIssueId.get(replay.issueId);
+    if (grouped === undefined) replaysByIssueId.set(replay.issueId, [replay]);
+    else grouped.push(replay);
+  }
 
   for (const issue of report.issues) {
     for (const evidence of issue.evidence) {
@@ -286,7 +292,7 @@ function assertReportCrossLinks(report: TVDoctorReportV1): void {
       }
     }
 
-    const replays = report.replays.filter((replay) => replay.issueId === issue.id);
+    const replays = replaysByIssueId.get(issue.id) ?? [];
     if (replays.length > 1) throw new TypeError(`Issue ${issue.id} has multiple embedded replays.`);
     const replay = replays[0];
     if (replay === undefined) continue;
@@ -360,6 +366,10 @@ export function sanitiseReportForOutput(report: TVDoctorReportV1): TVDoctorRepor
 }
 
 export function renderReportJson(report: TVDoctorReportV1): string {
-  const safe = sanitiseReportForOutput(report);
+  return renderReportJsonFromSanitised(sanitiseReportForOutput(report));
+}
+
+/** Internal bundle path: caller guarantees `safe` passed sanitiseReportForOutput. */
+export function renderReportJsonFromSanitised(safe: TVDoctorReportV1): string {
   return stableJson(safe as unknown as JsonValue);
 }

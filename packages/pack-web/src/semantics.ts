@@ -1,8 +1,15 @@
-import type {
-  FocusTarget,
-  StateSnapshot,
-  UiNodeSnapshot,
+import {
+  flattenUiTree as flattenSharedUiTree,
+  normaliseUiText,
+  restrictToDeepestModalSurface,
+  type FlatUiNode,
+  type StateSnapshot,
+  type UiNodeSnapshot,
 } from "@tvdoctor/protocol";
+import {
+  assertBoundedSemanticText,
+  focusedSemanticEntry,
+} from "@tvdoctor/core";
 import type { WebElementDescriptor } from "./types.js";
 
 export const WEB_UI_TREE_LIMITS = {
@@ -55,11 +62,7 @@ const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
   "treeitem",
 ]);
 
-export interface SemanticNodeEntry {
-  readonly node: UiNodeSnapshot;
-  readonly ancestors: readonly UiNodeSnapshot[];
-  readonly order: number;
-}
+export type SemanticNodeEntry = FlatUiNode;
 
 export type WebSemanticTarget =
   | "details-marker"
@@ -75,12 +78,7 @@ export interface RankedWebCandidate extends SemanticNodeEntry {
 }
 
 function assertBoundedText(value: unknown, label: string): asserts value is string | null | undefined {
-  if (value !== null && value !== undefined && typeof value !== "string") {
-    throw new TypeError(`${label} must be a string, null, or undefined.`);
-  }
-  if (typeof value === "string" && value.length > WEB_UI_TREE_LIMITS.maxTextLength) {
-    throw new RangeError(`${label} exceeded the web semantic text limit.`);
-  }
+  assertBoundedSemanticText(value, label, WEB_UI_TREE_LIMITS.maxTextLength, "web");
 }
 
 function assertNullableBoolean(value: unknown, label: string): void {
@@ -104,88 +102,30 @@ function assertBounds(node: UiNodeSnapshot): void {
 }
 
 export function normaliseWebSemanticText(value: string | null | undefined): string {
-  if (typeof value === "string" && value.length > WEB_UI_TREE_LIMITS.maxTextLength * 512) {
-    throw new RangeError("Semantic text exceeded the bounded normalisation input limit.");
+  return normaliseUiText(value, WEB_UI_TREE_LIMITS.maxTextLength * 512);
+}
+
+function assertWebNodeFields(node: UiNodeSnapshot): void {
+  assertNullableBoolean(node.visible, "UI node visible");
+  assertNullableBoolean(node.enabled, "UI node enabled");
+  assertNullableBoolean(node.focusable, "UI node focusable");
+  assertNullableBoolean(node.focused, "UI node focused");
+  assertNullableBoolean(node.modal, "UI node modal");
+  if (node.selectionState !== null && !["on", "off", "mixed"].includes(node.selectionState)) {
+    throw new TypeError("UI node selectionState was invalid.");
   }
-  return value?.normalize("NFKC")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
-    .replace(/\s+/gu, " ") ?? "";
+  if (node.valueNow !== null && !Number.isFinite(node.valueNow)) {
+    throw new TypeError("UI node valueNow must be finite or null.");
+  }
+  assertBounds(node);
 }
 
 const NORMALISED_UNSAFE_SETTINGS_TERMS = UNSAFE_SETTINGS_TERMS.map(normaliseWebSemanticText);
 
 export function flattenWebUiTree(nodes: readonly UiNodeSnapshot[]): readonly SemanticNodeEntry[] {
-  if (!Array.isArray(nodes)) throw new TypeError("The UI tree roots must be an array.");
-  if (nodes.length > WEB_UI_TREE_LIMITS.maxNodes) {
-    throw new RangeError("The UI tree exceeded the web semantic node limit.");
-  }
-
-  const result: SemanticNodeEntry[] = [];
-  const visited = new Set<UiNodeSnapshot>();
-  const pending: {
-    readonly node: UiNodeSnapshot;
-    readonly ancestors: readonly UiNodeSnapshot[];
-    readonly depth: number;
-  }[] = [];
-  let scheduled = nodes.length;
-  for (let index = nodes.length - 1; index >= 0; index -= 1) {
-    const node = nodes[index];
-    if (node !== undefined) pending.push({ node, ancestors: [], depth: 0 });
-  }
-
-  while (pending.length > 0) {
-    const item = pending.pop();
-    if (item === undefined) break;
-    const { node, ancestors, depth } = item;
-    if (typeof node !== "object" || node === null || !Array.isArray(node.children)) {
-      throw new TypeError("The UI tree contained a malformed node.");
-    }
-    if (visited.has(node)) {
-      throw new RangeError("The UI tree contained a repeated or cyclic node reference.");
-    }
-    if (depth > WEB_UI_TREE_LIMITS.maxDepth) {
-      throw new RangeError("The UI tree exceeded the web semantic depth limit.");
-    }
-
-    visited.add(node);
-    assertBoundedText(node.stableId, "UI node stableId");
-    assertBoundedText(node.role, "UI node role");
-    assertBoundedText(node.name, "UI node name");
-    assertBoundedText(node.text, "UI node text");
-    assertNullableBoolean(node.visible, "UI node visible");
-    assertNullableBoolean(node.enabled, "UI node enabled");
-    assertNullableBoolean(node.focusable, "UI node focusable");
-    assertNullableBoolean(node.focused, "UI node focused");
-    assertNullableBoolean(node.modal, "UI node modal");
-    if (node.selectionState !== null && !["on", "off", "mixed"].includes(node.selectionState)) {
-      throw new TypeError("UI node selectionState was invalid.");
-    }
-    if (node.valueNow !== null && !Number.isFinite(node.valueNow)) {
-      throw new TypeError("UI node valueNow must be finite or null.");
-    }
-    assertBounds(node);
-    result.push({ node, ancestors, order: result.length });
-
-    if (node.children.length > WEB_UI_TREE_LIMITS.maxNodes) {
-      throw new RangeError("The UI tree exceeded the web semantic node limit.");
-    }
-    if (node.children.length > 0 && depth >= WEB_UI_TREE_LIMITS.maxDepth) {
-      throw new RangeError("The UI tree exceeded the web semantic depth limit.");
-    }
-    scheduled += node.children.length;
-    if (scheduled > WEB_UI_TREE_LIMITS.maxNodes) {
-      throw new RangeError("The UI tree exceeded the web semantic node limit.");
-    }
-    const childAncestors = [...ancestors, node];
-    for (let index = node.children.length - 1; index >= 0; index -= 1) {
-      const child = node.children[index];
-      if (child !== undefined) pending.push({ node: child, ancestors: childAncestors, depth: depth + 1 });
-    }
-  }
-
-  return result;
+  return flattenSharedUiTree(nodes, WEB_UI_TREE_LIMITS, {
+    scope: "web semantic", allowUndefinedText: true, validateNode: assertWebNodeFields,
+  });
 }
 
 function availableEntries(snapshot: StateSnapshot): readonly SemanticNodeEntry[] {
@@ -200,17 +140,7 @@ export function activeWebSurfaceEntries(snapshot: StateSnapshot): readonly Seman
 function activeWebSurfaceEntriesFromEntries(
   entries: readonly SemanticNodeEntry[],
 ): readonly SemanticNodeEntry[] {
-  let modal: SemanticNodeEntry | undefined;
-  for (const entry of entries) {
-    if (entry.node.visible !== true || entry.node.modal !== true) continue;
-    if (modal === undefined
-      || entry.ancestors.length > modal.ancestors.length
-      || (entry.ancestors.length === modal.ancestors.length && entry.order < modal.order)) {
-      modal = entry;
-    }
-  }
-  if (modal === undefined) return entries;
-  return entries.filter((entry) => entry.node === modal.node || entry.ancestors.includes(modal.node));
+  return restrictToDeepestModalSurface(entries);
 }
 
 export function ownText(node: UiNodeSnapshot): string {
@@ -433,16 +363,6 @@ export function rankOnScreenKeyboardKeys(
     .sort((left, right) => right.score - left.score || left.order - right.order);
 }
 
-function focusMatchesNode(focus: FocusTarget | null, node: UiNodeSnapshot): boolean {
-  if (focus?.stableId === undefined || node.stableId === null || focus.stableId !== node.stableId) return false;
-  const roleMatches = focus.role === undefined
-    || (node.role !== null && normaliseWebSemanticText(focus.role) === normaliseWebSemanticText(node.role));
-  const nodeName = node.name ?? node.text;
-  const nameMatches = focus.name === undefined
-    || (nodeName !== null && normaliseWebSemanticText(focus.name) === normaliseWebSemanticText(nodeName));
-  return roleMatches && nameMatches;
-}
-
 export function focusedWebEntry(snapshot: StateSnapshot): SemanticNodeEntry | null {
   return focusedWebEntryFromEntries(snapshot, availableEntries(snapshot));
 }
@@ -451,16 +371,7 @@ function focusedWebEntryFromEntries(
   snapshot: StateSnapshot,
   entries: readonly SemanticNodeEntry[],
 ): SemanticNodeEntry | null {
-  if (snapshot.focusedElement.status !== "available") return null;
-  const focus = snapshot.focusedElement.value;
-  if (focus?.stableId === undefined) return null;
-  let match: SemanticNodeEntry | undefined;
-  for (const entry of entries) {
-    if (entry.node.stableId !== focus.stableId) continue;
-    if (match !== undefined) return null;
-    match = entry;
-  }
-  return match !== undefined && focusMatchesNode(focus, match.node) ? match : null;
+  return focusedSemanticEntry(snapshot, entries, WEB_UI_TREE_LIMITS.maxTextLength * 512);
 }
 
 export function focusedWebCandidate(

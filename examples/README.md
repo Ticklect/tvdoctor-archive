@@ -1,4 +1,4 @@
-# TVDoctor examples
+# UIProof examples
 
 Start with the [examples guide](../docs/examples.md). Its first workflow runs the
 navigation audit without an authored D-pad route, then shows CI, baseline

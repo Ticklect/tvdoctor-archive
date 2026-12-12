@@ -41,7 +41,7 @@ describe("canonical report construction and rendering", () => {
     expect(renderJunitReport(report, "high")).toBe(failing);
 
     const summary = renderCiSummary(report, "high");
-    expect(summary).toContain("# TVDoctor CI: FAILED");
+    expect(summary).toContain("# UIProof CI: FAILED");
     expect(summary).toContain("Policy: fail on **VERIFIED high**");
     expect(summary).toContain("Navigation findings: **1 finding**");
     expect(summary).toContain("**1 directional transition finding**");
@@ -62,7 +62,7 @@ describe("canonical report construction and rendering", () => {
       replays: [],
     });
     expect(renderJunitReport(report, "never")).toContain('tests="2" failures="0" errors="1"');
-    expect(renderCiSummary(report, "never")).toContain("# TVDoctor CI: INCONCLUSIVE");
+    expect(renderCiSummary(report, "never")).toContain("# UIProof CI: INCONCLUSIVE");
   });
 
   it("does not fail the CI gate for high-severity REVIEW or UNTESTED observations", () => {
@@ -85,14 +85,14 @@ describe("canonical report construction and rendering", () => {
       replays: [],
       artifacts: [],
     });
-    expect(renderCiSummary(report, "any")).toContain("# TVDoctor CI: PASSED");
+    expect(renderCiSummary(report, "any")).toContain("# UIProof CI: PASSED");
     expect(renderCiSummary(report, "high")).toContain("**REVIEW · HIGH · HEURISTIC**");
     expect(renderJunitReport(report, "any")).toContain('failures="0" errors="0"');
     const withVerified = buildTVDoctorReportV1({
       ...input,
       issues: [reference],
     });
-    expect(renderCiSummary(withVerified, "high")).toContain("# TVDoctor CI: FAILED");
+    expect(renderCiSummary(withVerified, "high")).toContain("# UIProof CI: FAILED");
     expect(renderJunitReport(withVerified, "high")).toContain('failures="1" errors="0"');
   });
 
@@ -257,9 +257,9 @@ describe("canonical report construction and rendering", () => {
       ai: sha256(renderAiCoderReport(report)),
     }).toEqual({
       json: "e9d77eeebb61760b7a9d42eb291586189295bfd07201cddbf79e357696aca2b1",
-      html: "9173b2940d9367dfb6baf6a9fb681ebff1f895409deee9f1bf7383232a6e1237",
-      markdown: "fbc47cbe8b2ba65ddd68f25c47c4a737fd1a69d1e78cfbd6bd316a999051e3a6",
-      ai: "ebaa69fbf1acbf28c0a10cae58c4b0db4d6f1ce39fae1fe932cea9958ab68282",
+      html: "dbf1cc5ded6806a92765d07836cff2a968548757bb42ca99cc0a3d20a3f72e6a",
+      markdown: "e694c82ef9b780d874c3e6556014954a50b85ad84dbb11a34df2eb41092dd4c4",
+      ai: "aba03c3cd64cc997963c67f5148917fa6ef1a36a326a0320c60e82073359fe71",
     });
   });
 
@@ -274,10 +274,10 @@ describe("canonical report construction and rendering", () => {
     const heuristicCi = renderCiSummary(heuristicReport, "high");
     const heuristicHtml = renderReportHtml(heuristicReport);
     const heuristicMarkdown = renderReportMarkdown(heuristicReport);
-    expect(heuristicAi).toContain(`# TVDoctor Review Task — ${ISSUE_ID}`);
+    expect(heuristicAi).toContain(`# UIProof Review Task — ${ISSUE_ID}`);
     expect(heuristicAi).toContain("HEURISTIC WARNING — review only");
-    expect(heuristicAi).not.toContain(`# TVDoctor Fix Task — ${ISSUE_ID}`);
-    expect(heuristicAi).not.toContain(`    tvdoctor replay ${ISSUE_ID}`);
+    expect(heuristicAi).not.toContain(`# UIProof Fix Task — ${ISSUE_ID}`);
+    expect(heuristicAi).not.toContain(`    uiproof replay ${ISSUE_ID}`);
     expect(heuristicCi).toContain("Confidence: deterministic 0 · heuristic 1 · inference 0 · unobservable 0");
     expect(heuristicCi).toContain("**REVIEW · HIGH · HEURISTIC**");
     expect(heuristicCi).toContain("candidate target (heuristic; not a confirmed product expectation): caption-text-colour");
@@ -308,8 +308,8 @@ describe("canonical report construction and rendering", () => {
       reproduction: { ...input.issues[0].reproduction, confidence: "best-effort" as const },
     };
     const bestEffortAi = renderAiCoderReport(buildTVDoctorReportV1({ ...input, issues: [bestEffort] }));
-    expect(bestEffortAi).toContain(`# TVDoctor Review Task — ${ISSUE_ID}`);
-    expect(bestEffortAi).not.toContain(`    tvdoctor replay ${ISSUE_ID}`);
+    expect(bestEffortAi).toContain(`# UIProof Review Task — ${ISSUE_ID}`);
+    expect(bestEffortAi).not.toContain(`    uiproof replay ${ISSUE_ID}`);
 
     const unavailable = {
       ...input.issues[0],
@@ -333,7 +333,7 @@ describe("canonical report construction and rendering", () => {
       unavailableAi,
     ]) {
       expect(output).toContain("Focus identity could not be observed after reset.");
-      expect(output).not.toContain(`tvdoctor replay ${ISSUE_ID}`);
+      expect(output).not.toContain(`uiproof replay ${ISSUE_ID}`);
     }
   });
 
@@ -868,7 +868,7 @@ describe("canonical report construction and rendering", () => {
       renderReportMarkdown(report),
       renderAiCoderReport(report),
     ]) {
-      expect(output).toContain(`tvdoctor replay ${ISSUE_ID} --report report.json --target`);
+      expect(output).toContain(`uiproof replay ${ISSUE_ID} --report report.json --target`);
       expect(output).toMatch(/ORIGINAL_URL|ORIGINAL_URL&gt;/u);
       expect(output).toContain("original authorised URL");
     }
@@ -885,7 +885,7 @@ describe("canonical report construction and rendering", () => {
       expect(output).toContain("caption-font-size");
       expect(output).toContain("caption-text-colour");
       expect(output).toContain("caption-background-colour");
-      expect(output).toContain("tvdoctor replay");
+      expect(output).toContain("uiproof replay");
     }
     const ai = renderAiCoderReport(report);
     for (const heading of [

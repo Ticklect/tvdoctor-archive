@@ -1,3 +1,4 @@
+import { raceWithTimeout } from "./operation-deadline.js";
 import { MAX_REPLAY_DURATION_MS } from "./replay-contracts.js";
 
 export interface ReplayDeadline {
@@ -22,17 +23,11 @@ export async function withinDeadline<T>(
 ): Promise<T> {
   const remainingMs = deadline.expiresAtMs - deadline.now();
   if (!(remainingMs > 0)) throw new ReplayDeadlineExceeded();
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Promise.resolve().then(operation),
-      new Promise<T>((_resolve, reject) => {
-        timeout = setTimeout(() => reject(new ReplayDeadlineExceeded()), Math.min(remainingMs, MAX_REPLAY_DURATION_MS));
-      }),
-    ]);
-  } finally {
-    if (timeout !== undefined) clearTimeout(timeout);
-  }
+  return await raceWithTimeout(
+    Math.min(remainingMs, MAX_REPLAY_DURATION_MS),
+    operation,
+    () => new ReplayDeadlineExceeded(),
+  );
 }
 
 export function elapsed(now: () => number, startedAtMs: number): number {

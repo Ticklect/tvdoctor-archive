@@ -1,12 +1,13 @@
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { SITE_HELP_TEXT } from "./cli-help.js";
 import { dirname, join, resolve } from "node:path";
 
 import { EXPLORATION_BUDGET_PROFILES } from "@tvdoctor/core";
 
-import type { CliContext, TestCommandRequest, TestCommandResult, TestRunMode } from "./cli.js";
+import { ensureWebRuntime, type CliContext, type TestCommandRequest, type TestCommandResult, type TestRunMode } from "./cli.js";
 import { defaultOutputDirectory } from "./product-output.js";
 import { renderSpaJourneyGraph } from "./spa-graph.js";
-import { runSpaJourneyScan, type SpaJourneyResult } from "./spa-journey.js";
+import type { runSpaJourneyScan, SpaJourneyResult } from "./spa-journey.js";
 import { safeDisplayUrl, sanitizeTerminalText } from "./terminal.js";
 
 /** A conservative static-HTML site discovery surface. No browser actions are used to find links. */
@@ -19,32 +20,8 @@ export const SITE_SCAN_LIMITS = {
   discoveryTimeoutMs: 8_000,
 } as const;
 
-export const SITE_HELP_TEXT = `Usage:
-  tvdoctor site URL --input keyboard [--mode quick|standard|deep] [--max-pages N] [--output PATH] [--keyboard-interactions] [--spa] [--no-spa-screenshots] [--spa-verify-issues] [--spa-allow-dynamic-resources]
+export { SITE_HELP_TEXT };
 
-Scan a bounded set of static same-origin HTML anchor routes with keyboard navigation.
-Only safe-looking HTTP(S) GET links without query strings are discovered. HTML
-discovery does not run JavaScript or click controls. Unsafe redirects, links
-outside the origin, mutation-looking routes and excessive links are skipped. Existing
-single-page keyboard scans write their own reports under pages/NNN/; site-index.json
-and site-index.md record incomplete coverage and routes left unexplored.
---max-pages defaults to 5 (maximum 20). --mode defaults to quick.
---keyboard-interactions additionally enables policy-checked Enter/Escape.
---spa opts into experimental, separately bounded same-origin client-side UI
-state discovery and checkpoint replay. Results are recorded under spa/ and
-linked in the site index. It never authorizes arbitrary form submissions.
---no-spa-screenshots disables private post-Back screenshot evidence without
-disabling state or heading detection (requires --spa).
---spa-verify-issues explicitly opts into fresh, bounded browser action replay
-of selected heuristic SPA findings (requires --spa). Repeating apparently
-safe interactions can still modify page storage or server state; use only on
-sites you own or are authorised to test. Re-observation is not proof of a bug.
---spa-allow-dynamic-resources permits action-time same-origin fetch() of .html
-fragments and imported .js/.mjs scripts. These GETs and scripts can have side effects; use only on
-disposable sites you are authorised to test. Default network safety is unchanged.
-If spa.route-content-missing appears, it is REVIEW only. On an owned disposable
-app with independently authored healthy content, see tvdoctor spa-route-health
---help to capture a SHA-pinned blank original, verify repair and run fresh QA.`;
 
 export interface SiteScanOptions {
   readonly target: string;
@@ -244,7 +221,7 @@ async function discoverRoutes(url: string, origin: string, signal?: AbortSignal)
       method: "GET",
       redirect: "manual",
       credentials: "omit",
-      headers: { Accept: "text/html", "User-Agent": "TVDoctor-site-scan/0.1" },
+      headers: { Accept: "text/html", "User-Agent": "UIProof-site-scan/0.1" },
       signal: abort,
     });
     if (response.status >= 300 && response.status < 400) {
@@ -414,7 +391,7 @@ function pageBudget(mode: TestRunMode): Pick<TestCommandRequest, "maxDurationMs"
 
 function summaryMarkdown(index: SiteScanIndex): string {
   const lines = [
-    "# TVDoctor site scan",
+    "# UIProof site scan",
     "",
     `- Target: ${index.target}`,
     `- Input: keyboard (Tab / Shift+Tab)`,
@@ -430,7 +407,7 @@ function summaryMarkdown(index: SiteScanIndex): string {
       ...(index.spaJourney.routeContentReviewLeads === undefined ? [] : [
         `- Possible blank client-side routes (REVIEW only): ${String(index.spaJourney.routeContentReviewLeads)}`,
         ...(index.spaJourney.routeContentReviewLeads > 0 ? [
-          "- Next: inspect the local SPA graph, reproduce the exact route on an authorised test app, check client router/data loading and intentional empty states. Use `tvdoctor spa-route-health --help` for an independently authored before/after recovery gate; HTTP 200 or a disappeared finding does not prove FIXED.",
+          "- Next: inspect the local SPA graph, reproduce the exact route on an authorised test app, check client router/data loading and intentional empty states. Use `uiproof spa-route-health --help` for an independently authored before/after recovery gate; HTTP 200 or a disappeared finding does not prove FIXED.",
         ] : []),
       ]),
       ...(index.spaJourney.graphPath === undefined ? [] : [`- SPA state graph: [View HTML graph](${index.spaJourney.graphPath})`]),
@@ -491,12 +468,12 @@ export function renderSiteReport(index: SiteScanIndex): string {
     <div><strong>${String(spa.transitionsTested)}</strong><span>Observed transitions</span></div>
     <div><strong>${String(spa.deferredStates)}</strong><span>Deferred branches</span></div>
     <div><strong>${String(spa.reviewLeads)}</strong><span>Review leads, not verified bugs</span></div></div>
-    ${spa.routeContentReviewLeads === undefined ? "" : `<p><strong>${String(spa.routeContentReviewLeads)}</strong> possible blank client-side route(s) (REVIEW, not confirmed defects). Check the recorded journey and source app, verify intended content and hydration, then use <code>tvdoctor spa-route-health --help</code> for an independently authored before/after assertion with fresh QA. HTTP 200 alone cannot prove a fix.</p>`}
+    ${spa.routeContentReviewLeads === undefined ? "" : `<p><strong>${String(spa.routeContentReviewLeads)}</strong> possible blank client-side route(s) (REVIEW, not confirmed defects). Check the recorded journey and source app, verify intended content and hydration, then use <code>uiproof spa-route-health --help</code> for an independently authored before/after assertion with fresh QA. HTTP 200 alone cannot prove a fix.</p>`}
     <p>${spa.graphPath === "spa/graph.html" ? '<a href="spa/graph.html">View local HTML state graph</a> · ' : ""}${spa.reportPath === "spa/spa-journey.json" ? '<a href="spa/spa-journey.json">Open machine-readable replay evidence (JSON)</a>' : "Journey evidence unavailable"}</p>
   </section>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <title>TVDoctor site coverage</title><style>
+    <title>UIProof site coverage</title><style>
     :root{font:15px system-ui,-apple-system,Segoe UI,sans-serif;color:#19283f;background:#f5f7fb}
     *{box-sizing:border-box}body{margin:0}header{padding:35px max(22px,calc((100vw - 1050px)/2));background:#13243b;color:white}
     h1{font-size:clamp(27px,4vw,40px);margin:10px 0}header p{color:#d1d8e4;line-height:1.55}
@@ -542,7 +519,7 @@ export async function scanSite(
   scan: (request: TestCommandRequest) => Promise<TestCommandResult>,
   signal?: AbortSignal,
   discover: (url: string, origin: string, signal?: AbortSignal) => Promise<DiscoveryResult> = discoverRoutes,
-  scanSpa: typeof runSpaJourneyScan = runSpaJourneyScan,
+  scanSpa?: typeof runSpaJourneyScan,
 ): Promise<SiteScanIndex> {
   // Reserving the output path without recursive overwrite keeps old report bundles safe.
   await mkdir(dirname(options.outputPath), { recursive: true });
@@ -669,7 +646,8 @@ export async function scanSite(
     if (isInterrupted(signal)) termination.add("interrupted");
     if (options.spa === true && !isInterrupted(signal)) {
       try {
-        const spa: SpaJourneyResult = await scanSpa({
+        const runSpa = scanSpa ?? (await import("./spa-journey.js")).runSpaJourneyScan;
+        const spa: SpaJourneyResult = await runSpa({
           target: options.target,
           outputDirectory: join(options.outputPath, "spa"),
           maxStates: Math.min(40, options.maxPages * 8),
@@ -739,13 +717,14 @@ export async function runSiteCommand(args: readonly string[], context: CliContex
     context.io.writeStderr("Web audit is unavailable in this CLI host.\n");
     return 4;
   }
+  if (!(await ensureWebRuntime(context))) return 1;
   context.io.writeStdout(`Site: ${safeDisplayUrl(parsed.target)}; keyboard; ${parsed.mode}; limit ${String(parsed.maxPages)} pages${parsed.spa === true ? "; experimental SPA exploration" : ""}\n`);
   try {
     const result = await scanSite(parsed, (request) => scan(request), context.signal);
     context.io.writeStdout(`Site status: ${result.status.toUpperCase()}; scanned ${String(result.pagesScanned)}/${String(result.pagesDiscovered)} discovered; findings ${String(result.issueCount)}; HTTP link review leads ${String(result.linkResponseLeads?.length ?? 0)}\n`);
     if (result.spaJourney !== undefined) {
       context.io.writeStdout(`SPA: ${result.spaJourney.status.toUpperCase()}; ${String(result.spaJourney.statesObserved)} states, ${String(result.spaJourney.transitionsTested)} transitions, ${String(result.spaJourney.deferredStates)} deferred; ${String(result.spaJourney.reviewLeads)} review leads${result.spaJourney.routeContentReviewLeads === undefined ? "" : `, ${String(result.spaJourney.routeContentReviewLeads)} possible blank client-side routes (REVIEW only)`}\n`);
-      if ((result.spaJourney.routeContentReviewLeads ?? 0) > 0) context.io.writeStdout("Next: open the local SPA graph and check expected content/hydration in an authorised test instance. Use tvdoctor spa-route-health --help for SHA-bound repair evidence and fresh QA; HTTP 200 or a vanished REVIEW never proves FIXED.\n");
+      if ((result.spaJourney.routeContentReviewLeads ?? 0) > 0) context.io.writeStdout("Next: open the local SPA graph and check expected content/hydration in an authorised test instance. Use uiproof spa-route-health --help for SHA-bound repair evidence and fresh QA; HTTP 200 or a vanished REVIEW never proves FIXED.\n");
       if (result.spaJourney.graphPath !== undefined) context.io.writeStdout(`SPA graph: ${join(parsed.outputPath, "spa", "graph.html")}\n`);
     }
     context.io.writeStdout(`Route index: ${join(parsed.outputPath, "site-index.json")}\n`);

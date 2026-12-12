@@ -4,9 +4,10 @@ import type {
   NavigationDiagnosticFinding,
   StartupPreparationResult,
 } from "@tvdoctor/core";
-import type {
-  ArtifactDescriptor,
-  TVDoctorIssue,
+import {
+  ISSUE_SEVERITIES,
+  type ArtifactDescriptor,
+  type TVDoctorIssue,
 } from "@tvdoctor/protocol";
 import {
   buildTVDoctorReportV1,
@@ -27,8 +28,7 @@ import { selectedPacks } from "./node-audit-selection.js";
 import { CLI_VERSION } from "./version.js";
 
 export function highestSeverity(issues: readonly TVDoctorIssue[]): TestCommandResult["highestSeverity"] {
-  const order = ["critical", "high", "medium", "low", "info"] as const;
-  return order.find((severity) => issues.some((issue) => issue.severity === severity)) ?? null;
+  return ISSUE_SEVERITIES.find((severity) => issues.some((issue) => issue.severity === severity)) ?? null;
 }
 
 export function targetRequiresReplayOverride(target: string): boolean {
@@ -47,6 +47,14 @@ type FailedRunCode =
   | "filesystem-access"
   | "authentication-journey-failed"
   | "browser-session-failed";
+
+interface EarlyActionCounts {
+  readonly used: number;
+  readonly maximum: number | null;
+  readonly denied: number;
+}
+
+const noActions: EarlyActionCounts = { used: 0, maximum: null, denied: 0 };
 
 /** Safe typed boundary: never classify an app-authored exception by echoing its message. */
 export class AuthJourneyExecutionFailure extends Error {
@@ -72,18 +80,18 @@ function classifyFailedRun(error: unknown): { readonly code: FailedRunCode; read
   if (/executable.*doesn.t exist|browser.*(?:not found|missing)|playwright.*install/iu.test(raw)) {
     return {
       code: "browser-runtime-unavailable",
-      summary: "Chromium is unavailable for web testing.",
+      summary: "Chromium is unavailable. Run \"uiproof setup\" and try again.",
     };
   }
   if (/EACCES|EPERM|ENOENT/iu.test(raw)) {
     return {
       code: "filesystem-access",
-      summary: "TVDoctor could not access a required file or folder.",
+      summary: "UIProof could not access a required file or folder.",
     };
   }
   return {
     code: "browser-session-failed",
-    summary: "TVDoctor could not complete this scan because the browser session failed.",
+    summary: "UIProof could not complete this scan because the browser session failed.",
   };
 }
 
@@ -95,25 +103,40 @@ export async function reserveAuditOutput(outputPath: string): Promise<ArtifactSt
   return await createArtifactStore(absoluteOutput);
 }
 
-export async function writeFailedRunReport(
-  store: ArtifactStore,
-  request: TestCommandRequest,
-  startedAt: Date,
-  error: unknown,
-  bundleOptions: Pick<ReportBundleOptions, "htmlSidecars"> = {},
-): Promise<TestCommandResult> {
-  const failure = classifyFailedRun(error);
-  await store.writeBundleFile(
-    "failure-debug.json",
-    `${stableJson({ schemaVersion: 1, code: failure.code, summary: failure.summary })}\n`,
-  );
+type EmptyReportPackStatus = "skipped" | "partial" | "navigation-partial";
+
+interface EmptyWebReportOptions {
+  readonly store: ArtifactStore;
+  readonly request: TestCommandRequest;
+  readonly startedAt: Date;
+  readonly bundleOptions: Pick<ReportBundleOptions, "htmlSidecars">;
+  readonly actionCounts: EarlyActionCounts;
+  readonly idPrefix: string;
+  readonly status: "failed" | "partial";
+  readonly environment: Readonly<Record<string, string>>;
+  readonly packStatus: EmptyReportPackStatus;
+  readonly issues: readonly TVDoctorIssue[];
+  readonly details: (reportHtmlPath: string) => readonly string[];
+}
+
+/**
+ * Single writer for the zero-coverage early-exit reports (failed run, route
+ * mismatch, setup-not-started). They differ only in id prefix, status,
+ * environment outcome, pack status and detail text.
+ */
+async function writeEmptyWebReport(options: EmptyWebReportOptions): Promise<TestCommandResult> {
+  const { store, request, startedAt, bundleOptions, actionCounts, issues } = options;
   const completedAt = new Date();
+  const packStatus = (pack: string): "skipped" | "partial" =>
+    options.packStatus === "partial" || (options.packStatus === "navigation-partial" && pack === "navigation")
+      ? "partial"
+      : "skipped";
   const report = buildTVDoctorReportV1({
     run: {
-      id: `failed-${startedAt.getTime().toString(36)}`,
+      id: `${options.idPrefix}-${startedAt.getTime().toString(36)}`,
       tvdoctorVersion: CLI_VERSION,
       mode: request.mode,
-      status: "failed",
+      status: options.status,
       startedAt: startedAt.toISOString(),
       completedAt: completedAt.toISOString(),
       durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
@@ -124,7 +147,7 @@ export async function writeFailedRunReport(
       location: publicTargetLocation(request),
       environment: {
         browser: "chromium",
-        failure: failure.summary,
+        ...options.environment,
         ...(request.inputMode === "keyboard" ? { inputMode: "keyboard" } : {}),
       },
     },
@@ -132,43 +155,61 @@ export async function writeFailedRunReport(
       screenStatesDiscovered: 0,
       focusStatesDiscovered: 0,
       transitionsTested: 0,
-      actionsSent: 0,
+      actionsSent: actionCounts.used,
       capabilitiesObserved: [],
-      packs: [...selectedPacks(request)].map((pack) => ({ pack, status: "skipped" as const })),
+      packs: [...selectedPacks(request)].map((pack) => ({ pack, status: packStatus(pack) })),
       budget: {
-        maxActions: null,
+        maxActions: actionCounts.maximum,
         maxStates: null,
         maxDepth: null,
         maxDurationMs: null,
         maxRepetitiveItems: null,
-        exhausted: [],
+        exhausted: actionCounts.denied > 0 ? ["actions"] : [],
       },
     },
-    issues: [],
+    issues,
     artifacts: [],
     replays: [],
   });
-  const bundle = await writeReportBundle(
-    store,
-    report,
-    {
-      ...bundleOptions,
-      ...(request.ciFailOn === undefined ? {} : { ci: { failOn: request.ciFailOn } }),
-    },
-  );
+  const bundle = await writeReportBundle(store, report, {
+    ...bundleOptions,
+    ...(request.ciFailOn === undefined ? {} : { ci: { failOn: request.ciFailOn } }),
+  });
   return {
-    status: "failed",
-    issueCount: 0,
-    highestSeverity: null,
-    highestVerifiedSeverity: null,
+    status: options.status,
+    issueCount: issues.length,
+    highestSeverity: highestSeverity(issues),
+    highestVerifiedSeverity: highestVerifiedSeverity(issues),
     reportPath: bundle.reportJson.absolutePath,
-    details: [
+    details: [...options.details(bundle.reportHtml.absolutePath)],
+  };
+}
+
+export async function writeFailedRunReport(
+  store: ArtifactStore,
+  request: TestCommandRequest,
+  startedAt: Date,
+  error: unknown,
+  bundleOptions: Pick<ReportBundleOptions, "htmlSidecars"> = {},
+  actionCounts: EarlyActionCounts = noActions,
+): Promise<TestCommandResult> {
+  const failure = classifyFailedRun(error);
+  await store.writeBundleFile(
+    "failure-debug.json",
+    `${stableJson({ schemaVersion: 1, code: failure.code, summary: failure.summary })}\n`,
+  );
+  return await writeEmptyWebReport({
+    store, request, startedAt, bundleOptions, actionCounts,
+    idPrefix: "failed", status: "failed",
+    environment: { failure: failure.summary },
+    packStatus: "skipped", issues: [],
+    details: (reportHtmlPath) => [
       "The scan could not complete.",
       failure.summary,
       "A bounded failure classification was retained in failure-debug.json.",
-      `Report: ${bundle.reportHtml.absolutePath}`,
+      `Report: ${reportHtmlPath}`,
     ],
-  };
+  });
 }
 
 /**
@@ -182,63 +223,18 @@ export async function writeProjectRouteMismatchReport(
   startedAt: Date,
   bundleOptions: Pick<ReportBundleOptions, "htmlSidecars"> = {},
   cause: "redirected" | "content-unproven" = "redirected",
+  actionCounts: EarlyActionCounts = noActions,
 ): Promise<TestCommandResult> {
-  const completedAt = new Date();
   const detail = cause === "content-unproven"
     ? "Developer-declared protected content was not uniquely visible after authentication or restoration. Coverage is inconclusive; no defect was attributed to an unproven page."
     : "The original project route could not be restored and compared after browser navigation. No defect was attributed to a different route.";
-  const report = buildTVDoctorReportV1({
-    run: {
-      id: `route-inconclusive-${startedAt.getTime().toString(36)}`,
-      tvdoctorVersion: CLI_VERSION,
-      mode: request.mode,
-      status: "partial",
-      startedAt: startedAt.toISOString(),
-      completedAt: completedAt.toISOString(),
-      durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
-    },
-    target: {
-      name: request.targetName ?? new URL(request.target).hostname,
-      platform: "web",
-      location: publicTargetLocation(request),
-      environment: {
-        browser: "chromium",
-        outcome: cause === "content-unproven" ? "project-content-inconclusive" : "project-route-inconclusive",
-        ...(request.inputMode === "keyboard" ? { inputMode: "keyboard" } : {}),
-      },
-    },
-    coverage: {
-      screenStatesDiscovered: 0,
-      focusStatesDiscovered: 0,
-      transitionsTested: 0,
-      actionsSent: 0,
-      capabilitiesObserved: [],
-      packs: [...selectedPacks(request)].map((pack) => ({ pack, status: "partial" as const })),
-      budget: {
-        maxActions: null,
-        maxStates: null,
-        maxDepth: null,
-        maxDurationMs: null,
-        maxRepetitiveItems: null,
-        exhausted: [],
-      },
-    },
-    issues: [],
-    artifacts: [],
-    replays: [],
+  return await writeEmptyWebReport({
+    store, request, startedAt, bundleOptions, actionCounts,
+    idPrefix: "route-inconclusive", status: "partial",
+    environment: { outcome: cause === "content-unproven" ? "project-content-inconclusive" : "project-route-inconclusive" },
+    packStatus: "partial", issues: [],
+    details: () => [detail],
   });
-  const bundle = await writeReportBundle(store, report, {
-    ...bundleOptions,
-    ...(request.ciFailOn === undefined ? {} : { ci: { failOn: request.ciFailOn } }),
-  });
-  return {
-    status: "partial",
-    issueCount: 0,
-    highestSeverity: null,
-    highestVerifiedSeverity: null,
-    reportPath: bundle.reportJson.absolutePath,
-    details: [detail],
-  };
 }
 
 export async function writeSetupNotStartedReport(
@@ -248,6 +244,7 @@ export async function writeSetupNotStartedReport(
   startup: StartupPreparationResult,
   findings: readonly NavigationDiagnosticFinding[],
   bundleOptions: Pick<ReportBundleOptions, "htmlSidecars"> = {},
+  actionCounts: EarlyActionCounts = noActions,
 ): Promise<TestCommandResult> {
   const blocker = startup.blockers[0];
   const labels: Readonly<Record<string, string>> = {
@@ -259,74 +256,20 @@ export async function writeSetupNotStartedReport(
     "system-setup": "setup screen",
   };
   const label = blocker === undefined ? "startup setup screen" : labels[blocker.kind] ?? blocker.kind;
-  const completedAt = new Date();
-  const issues = findings.map((finding) => finding.issue);
-  const report = buildTVDoctorReportV1({
-    run: {
-      id: `setup-${startedAt.getTime().toString(36)}`,
-      tvdoctorVersion: CLI_VERSION,
-      mode: request.mode,
-      status: startup.status === "setup-blocker" ? "partial" : "failed",
-      startedAt: startedAt.toISOString(),
-      completedAt: completedAt.toISOString(),
-      durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
-    },
-    target: {
-      name: request.targetName ?? new URL(request.target).hostname,
-      platform: "web",
-      location: publicTargetLocation(request),
-      environment: {
-        browser: "chromium",
-        outcome: "scan-not-started",
-        ...(request.inputMode === "keyboard" ? { inputMode: "keyboard" } : {}),
-      },
-    },
-    coverage: {
-      screenStatesDiscovered: 0,
-      focusStatesDiscovered: 0,
-      transitionsTested: 0,
-      actionsSent: 0,
-      capabilitiesObserved: [],
-      packs: [...selectedPacks(request)].map((pack) => ({
-        pack,
-        status: pack === "navigation" ? "partial" as const : "skipped" as const,
-      })),
-      budget: {
-        maxActions: null,
-        maxStates: null,
-        maxDepth: null,
-        maxDurationMs: null,
-        maxRepetitiveItems: null,
-        exhausted: [],
-      },
-    },
-    issues,
-    artifacts: [],
-    replays: [],
-  });
-  const bundle = await writeReportBundle(
-    store,
-    report,
-    {
-      ...bundleOptions,
-      ...(request.ciFailOn === undefined ? {} : { ci: { failOn: request.ciFailOn } }),
-    },
-  );
   const changedNothing = startup.status === "setup-blocker";
-  return {
-    status: startup.status === "setup-blocker" ? "partial" : "failed",
-    issueCount: issues.length,
-    highestSeverity: highestSeverity(issues),
-    highestVerifiedSeverity: highestVerifiedSeverity(issues),
-    reportPath: bundle.reportJson.absolutePath,
-    details: [
-      `The scan was not started because TVDoctor found a ${label}.`,
+  return await writeEmptyWebReport({
+    store, request, startedAt, bundleOptions, actionCounts,
+    idPrefix: "setup", status: changedNothing ? "partial" : "failed",
+    environment: { outcome: "scan-not-started" },
+    packStatus: "navigation-partial", issues: findings.map((finding) => finding.issue),
+    details: (reportHtmlPath) => [
+      `The scan was not started because UIProof found a ${label}.`,
       changedNothing
         ? "No consent or persistent state was changed."
-        : "TVDoctor could not safely complete the selected setup choice.",
-      `Report: ${bundle.reportHtml.absolutePath}`,
+        : "UIProof could not safely complete the selected setup choice.",
+      `Report: ${reportHtmlPath}`,
     ],
-  };
+  });
 }
 
 export async function writeAuditAuxiliaryArtifacts(

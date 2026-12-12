@@ -1,6 +1,6 @@
 # Current limitations
 
-TVDoctor is a pre-1.0 developer preview. Its strongest evidence is controlled,
+UIProof is a pre-1.0 developer preview. Its strongest evidence is controlled,
 deterministic remote-navigation validation. A clean-looking report is meaningful
 only when the run is complete and the selected driver could observe the relevant
 surface.
@@ -13,7 +13,7 @@ unavailable, not clean.
 
 ## Automatic discovery boundaries
 
-- TVDoctor discovers D-pad/focus paths automatically after it reaches the target
+- UIProof discovers D-pad/focus paths automatically after it reaches the target
   surface. You do not have to author the navigation graph first.
 - Login, consent, profile selection, account state, payment, subscription, and
   other persistent/destructive flows are intentionally constrained. An explicit
@@ -37,7 +37,7 @@ unavailable, not clean.
 - Nothing is Stable. Beta and Experimental APIs, formats, and behavior can change
   before 1.0.
 - Fixture recall is not an arbitrary-app accuracy percentage.
-- `exports/agent-fix-tasks.md` is deterministic derived text. TVDoctor does not
+- `exports/agent-fix-tasks.md` is deterministic derived text. UIProof does not
   call an AI model or guarantee an automated fix.
 
 ## Web
@@ -107,6 +107,13 @@ unavailable, not clean.
 - Opt-in keyboard Enter/Escape exploration is a small semantic allowlist, not
   arbitrary web form automation. Possible focus traps, unvisited controls,
   missing focus after Escape and responsive overflow are review-only leads.
+  The native keyboard API does not atomically bind Enter to the previously
+  inspected DOM element or document. Focus or navigation can change between
+  inspection and dispatch, and key handlers can cause side effects even on
+  allowlisted controls. Use disposable authorised test environments only;
+  do not enable activation on sensitive or irreversible workflows. Cancellation
+  prevents further cooperative dispatch but cannot undo input already delivered
+  or guarantee termination of arbitrary non-cooperative operations.
 - Optional session and per-issue replay videos may contain confidential page
   content; some videos can be unavailable if Chromium cannot finalise them.
   Per-issue clips are a bounded proof attempt, not guaranteed for every issue.
@@ -225,5 +232,5 @@ unavailable, not clean.
 - Baseline comparison requires equivalent complete observability. Missing packs,
   capabilities, inventory, or required latency observations fail closed.
 
-See [Benchmarking](BENCHMARKING.md) for the evidence categories TVDoctor uses and
+See [Benchmarking](BENCHMARKING.md) for the evidence categories UIProof uses and
 what fixture, synthetic, and real-app results are allowed to claim.

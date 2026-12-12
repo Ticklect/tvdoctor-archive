@@ -34,6 +34,8 @@ import {
   createNodeAuditOperation,
 } from "./node-audit.js";
 import { createSafeExplorationDriver } from "./node-audit-navigation.js";
+import { sanitizeTerminalText } from "./terminal.js";
+import { loadSealedModalWitness, sealedModalFilesUnchanged } from "./node-verify-modal-evidence.js";
 import {
   androidBuildToolsPreflight,
   androidObserverPreflight,
@@ -49,9 +51,10 @@ import {
   JOURNEY_HASH_ENVIRONMENT_KEY,
   loadJourney,
   parseJourney,
+  terminalJourneyMarker,
   type JourneyV1,
 } from "./journey.js";
-import { validateProjectAuthReady } from "./node-audit-project-readiness.js";
+import { validateProjectAuthReady, validatePreparedJourneyReady } from "./node-audit-project-readiness.js";
 import {
   PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY,
   projectAuthReadyDigest,
@@ -180,7 +183,7 @@ async function detectWebsiteStartup(target: string): Promise<WebsiteStartupDetec
       status: "unavailable",
       detail: preparation.status === "unstable"
         ? "The website did not reach a stable starting state."
-        : "TVDoctor could not safely inspect the startup screen.",
+        : "UIProof could not safely inspect the startup screen.",
     };
   } catch (error) {
     return {
@@ -193,18 +196,7 @@ async function detectWebsiteStartup(target: string): Promise<WebsiteStartupDetec
 }
 
 function terminalText(value: string, maximumLength = 500): string {
-  let printable = "";
-  for (const character of value) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (codePoint === 27) continue;
-    printable += codePoint < 32 || (codePoint >= 127 && codePoint <= 159)
-      ? " "
-      : character;
-  }
-  return printable
-    .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, maximumLength);
+  return sanitizeTerminalText(value, { maximumLength });
 }
 
 function oneMatch<T>(
@@ -352,7 +344,8 @@ async function replayIssue(
     throw new TypeError("The report does not declare a custom journey; --journey is not allowed.");
   }
   const savedAuthReady = report.target.environment[PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY];
-  if (savedAuthReady !== undefined || expectedJourneyHash !== undefined) {
+  const terminalMarker = journey === null ? null : terminalJourneyMarker(journey);
+  if (savedAuthReady !== undefined) {
     if (request.authReady === undefined || request.journeyPath === undefined
       || typeof savedAuthReady !== "string") {
       return { status: "inconclusive", details: ["The original protected-content assertion is required before authenticated replay."] };
@@ -366,6 +359,8 @@ async function replayIssue(
     }
   } else if (request.authReady !== undefined) {
     return { status: "inconclusive", details: ["The original report did not declare protected content."] };
+  } else if (journey !== null && terminalMarker === null) {
+    return { status: "inconclusive", details: ["A sealed terminal journey route and visible marker are required before replay."] };
   }
   const authoredWaitMs = journey !== null && request.authReady !== undefined
     ? authoredProtectedContentWaitMs(journey, {
@@ -457,7 +452,7 @@ async function replayIssue(
         // authenticated scan so ordinary accessible controls without DOM IDs
         // remain usable. The subsequent defect replay STILL uses replayDriver,
         // whose SELECT actions are subject to the safe-exploration policy.
-        await executeJourney(driver as PlaywrightWebDriver, journey, process.env, request.signal);
+        await executeJourney(driver as PlaywrightWebDriver, journey, process.env, request.signal, launchUri);
         if (request.authReady !== undefined && !await validateProjectAuthReady(
           (driver as PlaywrightWebDriver).getPage(), {
             expectedUrl: launchUri, ...request.authReady,
@@ -465,6 +460,11 @@ async function replayIssue(
           })) {
           return { status: "inconclusive", details: ["Protected content was not proven after login; no replay was started."] };
         }
+        if (request.authReady === undefined && terminalMarker !== null
+          && !await validatePreparedJourneyReady((driver as PlaywrightWebDriver).getPage(), {
+            expectedUrl: new URL(terminalMarker.path, launchUri).href,
+            role: terminalMarker.role, name: terminalMarker.name,
+          })) return { status: "inconclusive", details: ["Terminal journey content was not proven; no replay was started."] };
       }
     }
     let journeyProof: JourneyStateProof | null = null;
@@ -477,9 +477,16 @@ async function replayIssue(
       journeyAssertions = terminalJourneyAssertions(journey);
       try {
         if (journeyAssertions !== null) {
-          await executeJourney(journeyWebDriver, journeyAssertions, {}, request.signal);
+          await executeJourney(journeyWebDriver, journeyAssertions, {}, request.signal, journeyOrigin);
         }
         journeyProof = await journeyStateProof(journeyWebDriver, journeyOrigin);
+        const launchUri = targetUrl(report.target.location, request.targetOverride);
+        const expectedReset = request.authReady !== undefined
+          ? new URL(launchUri).href
+          : terminalMarker === null ? null : new URL(terminalMarker.path, launchUri).href;
+        if (expectedReset === null || journeyProof.url !== expectedReset) throw new Error(JOURNEY_RESTORE_DRIFT);
+        request.signal?.throwIfAborted();
+        journeyWebDriver.authorizePreparedResetDestination(expectedReset);
       } catch {
         return {
           status: "inconclusive",
@@ -487,7 +494,17 @@ async function replayIssue(
         };
       }
     }
+    const requiresWitness = request.confirmStableFix === true
+      && (plan.keyboardOracle === "modal-focus-escape" || plan.keyboardOracle === "modal-tab-focus-loss");
+    const sealedModal = requiresWitness
+      ? await loadSealedModalWitness(request.reportPath, report, issue,
+        journeyProof?.url ?? targetUrl(report.target.location, request.targetOverride))
+      : null;
+    if (requiresWitness && sealedModal === null) {
+      return { status: "inconclusive", details: ["Original modal evidence is missing or changed."] };
+    }
     const result = await executeReplay(replayDriver, plan, {
+      ...(sealedModal === null ? {} : { originalModalWitness: sealedModal.witness }),
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(request.confirmStableFix === true ? { confirmStableFix: true } : {}),
       ...(journeyProof === null || journeyWebDriver === null || journeyOrigin === null
@@ -497,7 +514,7 @@ async function replayIssue(
               if (strategy === "clear-data") throw new Error(JOURNEY_RESTORE_DRIFT);
               try {
                 if (replayDriver.reset === undefined) throw new Error(JOURNEY_RESTORE_UNAVAILABLE);
-                await replayDriver.reset(strategy);
+                await replayDriver.reset(strategy, request.signal === undefined ? undefined : { signal: request.signal });
                 // A framework may initially render a loading shell after a
                 // valid reset. Check only the original read-only terminal
                 // journey assertions and exact protected marker first; then
@@ -505,13 +522,18 @@ async function replayIssue(
                 // Never compare a loading skeleton with the finished original
                 // or treat a disappearing marker as a restored session.
                 if (journeyAssertions !== null) {
-                  await executeJourney(journeyWebDriver, journeyAssertions, {}, request.signal);
+                  await executeJourney(journeyWebDriver, journeyAssertions, {}, request.signal, journeyOrigin);
                 }
                 if (request.authReady !== undefined && !await validateProjectAuthReady(
                   journeyWebDriver.getPage(), {
                     expectedUrl: targetUrl(report.target.location, request.targetOverride),
                     ...request.authReady,
                     ...(authoredWaitMs === null ? {} : { authoredWaitMs }),
+                  })) throw new Error(JOURNEY_RESTORE_DRIFT);
+                if (request.authReady === undefined && terminalMarker !== null
+                  && !await validatePreparedJourneyReady(journeyWebDriver.getPage(), {
+                    expectedUrl: new URL(terminalMarker.path, journeyOrigin).href,
+                    role: terminalMarker.role, name: terminalMarker.name,
                   })) throw new Error(JOURNEY_RESTORE_DRIFT);
                 const restored = await journeyStateProof(journeyWebDriver, journeyOrigin);
                 if (restored.url !== journeyProof.url
@@ -526,6 +548,9 @@ async function replayIssue(
             },
           }),
     });
+    if (sealedModal !== null && !await sealedModalFilesUnchanged(sealedModal.files)) {
+      return { status: "inconclusive", details: ["Original modal evidence changed during replay."] };
+    }
     if (journey !== null && result.reason?.phase === "reset"
       && result.reason.code === "reset-error" && result.reason.message === JOURNEY_RESTORE_DRIFT) {
       return {

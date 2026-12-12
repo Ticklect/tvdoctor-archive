@@ -1,6 +1,6 @@
 # `@tvdoctor/protocol`
 
-Platform-neutral TypeScript contracts shared by TVDoctor drivers, diagnostics,
+Platform-neutral TypeScript contracts shared by UIProof drivers, diagnostics,
 reporters, and replay consumers.
 
 The package exports:

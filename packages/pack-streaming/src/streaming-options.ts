@@ -51,6 +51,9 @@ if (options.resetStrategy !== undefined
 if (options.restoreInitialState !== undefined && typeof options.restoreInitialState !== "function") {
   throw new TypeError("restoreInitialState must be a function.");
 }
+if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) {
+  throw new TypeError("signal must be an AbortSignal.");
+}
 if (options.monotonicNow !== undefined && typeof options.monotonicNow !== "function") {
   throw new TypeError("monotonicNow must be a function.");
 }

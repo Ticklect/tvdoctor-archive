@@ -9,6 +9,11 @@ export default tseslint.config(
       "**/artifacts/**",
       "**/coverage/**",
       "**/dist/**",
+      "**/.next/**",
+      "**/.tmp-perf/**",
+      ".tmp/vitest-tmp/**",
+      ".tmp/playwright-tmp/**",
+      "fixtures/reliability-keyboard-v2/.generated-*/**",
       "**/node_modules/**",
       "**/test-results/**",
     ],
@@ -30,6 +35,17 @@ export default tseslint.config(
         ...globals.node,
         ...globals.browser,
       },
+    },
+  },
+  {
+    // The frozen held-out benchmark file is hashed before baseline evaluation.
+    // Retain its exact bytes for reproducibility instead of rewriting it merely
+    // to satisfy lint. Validate other unused names and all other strict rules.
+    files: ["fixtures/heldout-web-benchmark/*.mjs"],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+    rules: {
+      "@typescript-eslint/no-unused-vars": ["error", { varsIgnorePattern: "^mkdir$" }],
+      "no-redeclare": "off", // Freeze-only scripts already declare process/console as globals.
     },
   },
 );

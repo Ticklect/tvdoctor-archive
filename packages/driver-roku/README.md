@@ -3,9 +3,9 @@
 This package is an **unvalidated contributor adapter** for Roku's first-party
 WebDriver service. It maps the supported Roku WebDriver session, launch, remote
 keypress, active-element, current-app, and screen-source endpoints into the
-platform-neutral TVDoctor driver contract.
+platform-neutral UIProof driver contract.
 
-It is not a Roku compatibility claim. TVDoctor does not yet ship a supported Roku
+It is not a Roku compatibility claim. UIProof does not yet ship a supported Roku
 CLI product path, a maintained real-device matrix, or a redistributable real-Roku
 gate. The adapter remains below Experimental support until those proofs exist.
 

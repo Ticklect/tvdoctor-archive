@@ -186,11 +186,6 @@ async function exactStableLocator(
   return matchingIndices.length === 1 && index !== undefined ? candidates.nth(index) : null;
 }
 
-function cssNumber(value: string): number | null {
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 async function visualSample(
   locator: NonNullable<Awaited<ReturnType<typeof exactStableLocator>>>,
 ): Promise<WebFocusVisualSample> {
@@ -443,9 +438,3 @@ export function createStreamingAuditPointerProbe(
     },
   };
 }
-
-export const __test = {
-  changedPixelRatio,
-  cssNumber,
-  decodeChromiumPng,
-};

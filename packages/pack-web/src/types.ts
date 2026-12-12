@@ -200,6 +200,8 @@ export interface WebPackOptions {
   /** Unique selected stages. Omit to run all six stages in canonical order. */
   readonly stages?: readonly WebStageName[];
   readonly budgets?: Partial<WebPackBudgets>;
+  /** Cancels the entire pack, including prepared-state restoration. */
+  readonly signal?: AbortSignal;
   readonly resetStrategy?: ResetStrategy;
   readonly restoreInitialState?: (options?: DriverOperationOptions) => Promise<void>;
   readonly searchQuery?: string;
@@ -213,6 +215,7 @@ export interface WebPackOptions {
 
 export type WebPackTerminationReason =
   | "complete"
+  | "cancelled"
   | "max-actions"
   | "max-states"
   | "max-local-depth"

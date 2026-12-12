@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { compareBaseline, createBaseline, type BaselineObservationInventory } from "@tvdoctor/baseline";
@@ -14,12 +14,14 @@ import type { CliOperations, ReplayCommandStatus, TestCommandRequest } from "./c
 import {
   JOURNEY_HASH_ENVIRONMENT_KEY,
   loadJourney,
+  terminalJourneyMarker,
 } from "./journey.js";
 import {
   REPLAY_TARGET_OVERRIDE_ENVIRONMENT_KEY,
   REPLAY_TARGET_OVERRIDE_REQUIRED,
 } from "./node-audit-contracts.js";
 import { createNodeCliOperations } from "./node-replay.js";
+import { loadSealedModalWitness, sealedModalFilesUnchanged } from "./node-verify-modal-evidence.js";
 import { PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY, projectAuthReadyDigest,
   type ProjectAuthReadyMarker } from "./project-auth-binding.js";
 
@@ -32,6 +34,11 @@ const INDEPENDENT_KEYBOARD_ORACLES = {
   "keyboard.modal-tab-focus-loss": "modal-tab-focus-loss",
   "keyboard.modal-open-focus-not-transferred": "modal-open-focus-not-transferred",
 } as const;
+
+/** Rules with an independent replay oracle; the single source for workflow eligibility sets. */
+export const INDEPENDENTLY_VERIFIABLE_MODAL_RULES: ReadonlySet<string> = new Set(
+  Object.keys(INDEPENDENT_KEYBOARD_ORACLES),
+);
 
 function independentlyVerifiableKeyboardRule(rule: string):
     (typeof INDEPENDENT_KEYBOARD_ORACLES)[keyof typeof INDEPENDENT_KEYBOARD_ORACLES] | null {
@@ -247,6 +254,49 @@ function conditionsMatch(before: TVDoctorReportV1, after: TVDoctorReportV1): boo
       === sorted(after.coverage.packs.map((pack) => pack.pack));
 }
 
+/**
+ * A fresh run is supporting evidence even when semantic baseline comparison is
+ * disabled. Never allow a report from a different app, route or authenticated
+ * state to corroborate an otherwise successful independent replay.
+ *
+ * The original report can legitimately contain only a redacted origin and a
+ * replay-target-override marker. The fresh scan, however, is launched at the
+ * complete target chosen by this workflow without target redaction, so its
+ * report must retain that precise URL (including query and SPA fragment).
+ */
+function freshReportMismatch(before: TVDoctorReportV1, after: TVDoctorReportV1,
+  requestedTarget: string): string | null {
+  if (after.run.id === before.run.id
+    || Date.parse(after.run.startedAt) <= Date.parse(before.run.completedAt ?? before.run.startedAt)) {
+    return "fresh-report-not-distinct";
+  }
+  if (after.target.platform !== "web" || after.target.platform !== before.target.platform
+    || after.run.mode !== before.run.mode || after.run.tvdoctorVersion !== before.run.tvdoctorVersion
+    || after.target.environment["inputMode"] !== "keyboard") {
+    return "fresh-scan-platform-mode-or-input-differs";
+  }
+  let recordedTarget: string;
+  try { recordedTarget = safeTarget(after.target.location); }
+  catch { return "fresh-scan-target-differs"; }
+  if (recordedTarget !== requestedTarget) return "fresh-scan-target-differs";
+  if (after.target.environment[PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY]
+      !== before.target.environment[PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY]
+    || after.target.environment[JOURNEY_HASH_ENVIRONMENT_KEY]
+      !== before.target.environment[JOURNEY_HASH_ENVIRONMENT_KEY]) {
+    return "fresh-scan-authorization-differs";
+  }
+  return null;
+}
+
+async function freshScanOutputIsNew(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+  }
+}
+
 async function verifiedInventory(reportPath: string, report: TVDoctorReportV1): Promise<{
   readonly inventory: BaselineObservationInventory; readonly digest: string;
 } | null> {
@@ -323,6 +373,10 @@ export async function verifyOriginalFindingWorkflow(
       || resolve(request.freshScan.outputPath) === resolve(dirname(request.originalReportPath)))) {
     return inconclusive(original, "invalid-scan-output");
   }
+  if (request.freshScan !== undefined
+    && !await freshScanOutputIsNew(resolve(request.freshScan.outputPath))) {
+    return inconclusive(original, "fresh-scan-output-not-new");
+  }
   let loaded: Awaited<ReturnType<typeof loadReport>>;
   try { loaded = await loadReport(request.originalReportPath); }
   catch { return inconclusive(original, "original-report-invalid-or-unavailable"); }
@@ -368,9 +422,11 @@ export async function verifyOriginalFindingWorkflow(
   if (attachedOriginalEvidence && originalTransitionArtifact === null) {
     return inconclusive(original, "original-rule-evidence-invalid-or-changed");
   }
-  const unchangedOriginalTransitionArtifact = async (): Promise<boolean> => originalTransitionArtifact === null
+  let sealedModal: Awaited<ReturnType<typeof loadSealedModalWitness>> = null;
+  const unchangedOriginalTransitionArtifact = async (): Promise<boolean> => (originalTransitionArtifact === null
     || await unchangedFile(originalTransitionArtifact.path, originalTransitionArtifact.digest,
-      originalTransitionArtifact.length, ORIGINAL_TRANSITION_MAX_BYTES);
+      originalTransitionArtifact.length, ORIGINAL_TRANSITION_MAX_BYTES))
+    && (sealedModal === null || await sealedModalFilesUnchanged(sealedModal.files));
   const compiled = compileReplay(replay, { sourceIssue: issue });
   const oracleAssertionsValid = compiled.status === "compiled" && (
     requiredOracle === "modal-open-focus-not-transferred"
@@ -401,7 +457,7 @@ export async function verifyOriginalFindingWorkflow(
   if (report.target.environment[JOURNEY_HASH_ENVIRONMENT_KEY] === undefined
     && request.journeyPath !== undefined) return inconclusive(original, "unexpected-journey");
   const protectedMarkerDigest = report.target.environment[PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY];
-  if (protectedMarkerDigest !== undefined || report.target.environment[JOURNEY_HASH_ENVIRONMENT_KEY] !== undefined) {
+  if (protectedMarkerDigest !== undefined) {
     if (request.authReady === undefined || typeof protectedMarkerDigest !== "string") {
       return inconclusive(original, "original-protected-content-assertion-required");
     }
@@ -426,6 +482,9 @@ export async function verifyOriginalFindingWorkflow(
       if (parsed.sha256 !== report.target.environment[JOURNEY_HASH_ENVIRONMENT_KEY]
         || !await unchangedFile(request.journeyPath, journeyDigest, journeyBytes.length, JOURNEY_MAX_BYTES)) {
         return inconclusive(original, "original-journey-invalid-or-mismatch");
+      }
+      if (protectedMarkerDigest === undefined && terminalJourneyMarker(parsed) === null) {
+        return inconclusive(original, "original-protected-content-assertion-required");
       }
     } catch {
       return inconclusive(original, "original-journey-invalid-or-mismatch");
@@ -456,6 +515,10 @@ export async function verifyOriginalFindingWorkflow(
       return inconclusive(original, "invalid-recorded-target");
     }
   }
+  if (requiredOracle !== "modal-open-focus-not-transferred") {
+    sealedModal = await loadSealedModalWitness(request.originalReportPath, report, issue, target);
+    if (sealedModal === null) return inconclusive(original, "original-rule-evidence-invalid-or-changed");
+  }
   const operations = dependencies.operations ?? createNodeCliOperations();
   if (!await unchangedReport(request.originalReportPath, digest, length)
     || !await unchangedOriginalTransitionArtifact() || !await unchangedJourney()) {
@@ -471,6 +534,13 @@ export async function verifyOriginalFindingWorkflow(
     privateDirectory = await mkdtemp(join(tmpdir(), "tvdoctor-verify-replay-"));
     const privateReportPath = join(privateDirectory, "report.json");
     await writeFile(privateReportPath, loaded.bytes, { flag: "wx", mode: 0o600 });
+    if (sealedModal !== null) {
+      for (const file of sealedModal.files) {
+        const privatePath = join(privateDirectory, file.relative);
+        await mkdir(dirname(privatePath), { recursive: true });
+        await writeFile(privatePath, file.bytes, { flag: "wx", mode: 0o600 });
+      }
+    }
     let privateJourneyPath: string | undefined;
     if (journeyBytes !== null) {
       privateJourneyPath = join(privateDirectory, "journey.json");
@@ -532,7 +602,13 @@ export async function verifyOriginalFindingWorkflow(
     const scanRequest: TestCommandRequest = {
       target, packs: ["navigation"], inputMode: "keyboard", mode: report.run.mode,
       outputPath: options.outputPath, searchQuery: "",
-      // `tvdoctor scan` intentionally disables repetition compression. Preserve
+      // Report target metadata records the requested launch URL, not proof the
+      // browser stayed there. Require the audit runner's live route guard even
+      // for public scans, so redirects cannot corroborate a FIXED verdict.
+      ...(request.journeyPath !== undefined && protectedMarkerDigest === undefined
+        ? { requirePreparedJourneyRoute: true }
+        : { requireTargetRoute: true }),
+      // `uiproof scan` intentionally disables repetition compression. Preserve
       // that choice when it was recorded or a purportedly equal scan differs.
       ...(report.coverage.budget.maxRepetitiveItems === null
         ? { disableRepetitionCompression: true } : {}),
@@ -540,10 +616,7 @@ export async function verifyOriginalFindingWorkflow(
       ...(options.maxDurationMs === undefined ? {} : { maxDurationMs: options.maxDurationMs }),
       ...(options.maxActions === undefined ? {} : { navigationBudgets: { maxActions: options.maxActions } }),
       ...(request.journeyPath === undefined ? {} : { journeyPath: request.journeyPath }),
-      ...(request.authReady === undefined ? {} : {
-        requireTargetRoute: true,
-        authReady: request.authReady,
-      }),
+      ...(request.authReady === undefined ? {} : { authReady: request.authReady }),
       ...(request.signal === undefined ? {} : { signal: request.signal }),
     };
     let scanResult: Awaited<ReturnType<NonNullable<CliOperations["testTarget"]>>>;
@@ -570,12 +643,12 @@ export async function verifyOriginalFindingWorkflow(
       status: "completed", runId: current.report.run.id,
       reportSha256: current.digest,
     };
+    const identityMismatch = freshReportMismatch(report, current.report, target);
+    if (identityMismatch !== null) {
+      return inconclusive(original, identityMismatch, replayStatus, freshScan);
+    }
     if (!complete(current.report)) {
       return inconclusive(original, "fresh-report-coverage-incomplete", replayStatus, freshScan);
-    }
-    if (current.report.target.environment[PROJECT_AUTH_READY_HASH_ENVIRONMENT_KEY]
-      !== protectedMarkerDigest) {
-      return inconclusive(original, "fresh-protected-content-policy-differs", replayStatus, freshScan);
     }
     if (replayStatus === "fixed" && current.report.issues.some((finding) => (
       finding.rule === issue.rule
@@ -620,9 +693,12 @@ export async function verifyOriginalFindingWorkflow(
       return inconclusive(original, "fresh-evidence-changed", replayStatus, freshScan, comparison);
     }
   }
-  if (!await unchangedReport(request.originalReportPath, digest, length)
+  // When no fresh scan ran, the post-replay check above already sealed the
+  // original evidence and nothing awaited since; repeating it would only
+  // re-read and re-hash the same files.
+  if (freshScan !== null && (!await unchangedReport(request.originalReportPath, digest, length)
     || !await unchangedOriginalTransitionArtifact()
-    || !await unchangedJourney() || request.signal?.aborted) {
+    || !await unchangedJourney() || request.signal?.aborted)) {
     return inconclusive(original, "cancelled-or-original-evidence-changed", replayStatus, freshScan, comparison);
   }
   const classification = replayStatus === "fixed" ? "FIXED" : "REPRODUCED";

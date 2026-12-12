@@ -114,7 +114,12 @@ function boundedCarouselSize(value: string | null): number {
 
 /** Opt-in M8 stress surface. The default 13-seed fixture remains unchanged. */
 const stressCarouselSize = boundedCarouselSize(fixtureParameters.get("carouselSize"));
-const baselineVariant = fixtureParameters.get("baselineVariant");
+// Test-only M10 switch: preserve the actual requested URL across clean,
+// regressed and restored scans. The explicit baselineVariant query continues
+// to take precedence, and ordinary fixture routes are unaffected.
+const baselineVariant = fixtureParameters.get("baselineVariant")
+  ?? (fixtureParameters.get("baselineHarness") === "1"
+    ? window.sessionStorage.getItem("tvdoctorM10Variant") : null);
 const useBaselineHarness = baselineVariant === "clean" || baselineVariant === "regressed";
 const useBaselineRegression = baselineVariant === "regressed";
 
@@ -319,11 +324,11 @@ function homeScreen(): string {
   if (useNavigationDemo) {
     return `
       <div class="shell demo-shell" data-screen="home">
-        <main class="home demo-home" data-screen="home" aria-label="Northstar TVDoctor demo">
+        <main class="home demo-home" data-screen="home" aria-label="Northstar UIProof demo">
           <section class="hero" aria-labelledby="hero-title">
             <div class="hero__wash" aria-hidden="true"><span></span><span></span><span></span></div>
             <div class="hero__content">
-              <p class="eyebrow"><span>TVDoctor controlled demo</span> · seeded navigation fixture</p>
+              <p class="eyebrow"><span>UIProof controlled demo</span> · seeded navigation fixture</p>
               <h1 id="hero-title">The Ember Line</h1>
               <p class="hero__summary">Use a TV remote to move right from Explore film. The visible More info control is deliberately missing from the D-pad focus graph.</p>
               <div class="hero__actions">

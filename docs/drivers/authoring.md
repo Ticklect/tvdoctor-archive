@@ -1,4 +1,4 @@
-# Writing a TVDoctor driver
+# Writing a UIProof driver
 
 A driver translates one platform into the platform-neutral
 `@tvdoctor/protocol` contract. It does not diagnose the app itself.

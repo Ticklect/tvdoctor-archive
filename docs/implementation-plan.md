@@ -1,8 +1,8 @@
-# TVDoctor implementation plan
+# UIProof implementation plan
 
 ## Current state
 
-TVDoctor started as an empty directory on 2026-08-19. Milestones 0–11 are complete. The repository now has an experimental real-Chromium web driver, a bounded deterministic explorer with repetition compression and priority-frontier exploration, conservative navigation diagnostics, canonical local report bundles, validated deterministic web replay, exact sequence minimisation, a platform-neutral semantic streaming/player journey pack, six independent web audit packs orchestrated through `tvdoctor test URL`, a proven baseline comparison lifecycle, and a real Android TV emulator gate. 
+UIProof started as an empty directory on 2026-08-19. Milestones 0–11 are complete. The repository now has an experimental real-Chromium web driver, a bounded deterministic explorer with repetition compression and priority-frontier exploration, conservative navigation diagnostics, canonical local report bundles, validated deterministic web replay, exact sequence minimisation, a platform-neutral semantic streaming/player journey pack, six independent web audit packs orchestrated through `uiproof test URL`, a proven baseline comparison lifecycle, and a real Android TV emulator gate.
 
 ## Foundation decisions
 
@@ -90,12 +90,12 @@ Implemented:
 - an original `Northstar` streaming fixture with real DOM focus and Arrow/Enter/Escape/Backspace/BrowserBack mappings;
 - 13 stable seeded defects in a machine-readable manifest;
 - Home → Details → Player → delayed Settings → Captions → Appearance, plus search, profiles, player controls, and Back flows;
-- direct Playwright contracts that verify the fixture independently of the future TVDoctor web driver.
+- direct Playwright contracts that verify the fixture independently of the future UIProof web driver.
 
 Verified evidence:
 
-- Actual `tvdoctor --help`: exited successfully and accurately described the experimental foundation.
-- Actual `tvdoctor doctor`: exited successfully on Windows/Node.js 24 and reported drivers/audits as unavailable rather than pretending support.
+- Actual `uiproof --help`: exited successfully and accurately described the experimental foundation.
+- Actual `uiproof doctor`: exited successfully on Windows/Node.js 24 and reported drivers/audits as unavailable rather than pretending support.
 - Unit tests: 3 files and 18 tests passed for protocol, report serialization, and CLI behavior.
 - Browser contracts: 7 of 7 passed in real Chromium, covering D-pad/Select/Back, deterministic focus, abnormal RIGHT jump, weak focus, focus trap, search, slow settings, clipping, caption selection failure, Text Colour remote-unreachability/pointer reachability, console error capture, and the 13-entry manifest.
 - Aggregate `npm run check`: lint, strict package and fixture typechecks, all unit/browser tests, package builds, and the Vite production build passed.
@@ -195,7 +195,7 @@ Verified evidence:
 - Browser gate: the strengthened five-seed comparison passed in 59.5 seconds in real Chromium. It asserts unique semantic issue IDs, detailed source/target metadata, classification, severity, transition, evidence source, reset strategy, and reproduction steps.
 - Core package gates: strict source/test/integration typecheck, ESLint with zero warnings, 33 unit tests, both Chromium integrations, build, public import, and package dry-run passed before the clean aggregate gate.
 - Clean repository gate: `npm ci` installed 138 packages with 0 vulnerabilities; `npm run clean`; then `npm run check` passed lint, every strict typecheck, 6 unit files/54 tests, 7 fixture tests, 6 driver integrations, both core Chromium integrations, all TypeScript builds, and the fixture production build.
-- Distribution smoke: dry-run packages for protocol (29 files), web driver (26 files), and core (26 files) contained only intended metadata/README/compiled outputs; Node imported all three public package exports; actual `tvdoctor --help` and `tvdoctor doctor` accurately reported Milestone 4 libraries while leaving CLI audits unavailable.
+- Distribution smoke: dry-run packages for protocol (29 files), web driver (26 files), and core (26 files) contained only intended metadata/README/compiled outputs; Node imported all three public package exports; actual `uiproof --help` and `uiproof doctor` accurately reported Milestone 4 libraries while leaving CLI audits unavailable.
 
 Scope boundary: only Home directional coverage is discovered from the application root by the production explorer in this milestone. The deep caption route is a real-browser targeted detector probe; discovering and replaying it without a hardcoded fixture path remains the Milestone 6 streaming-journey gate. Search/Player pack adjudication likewise remains later work, so “zero false positives” applies to the explicitly covered M4 traces, not to an untested whole application.
 
@@ -211,7 +211,7 @@ Implemented:
 - `@tvdoctor/reporters`, which writes a containment-checked local artifact store and derives `report.json`, polished HTML, human Markdown, and confidence-aware AI-coder Markdown from one canonical model;
 - before/after screenshots, whitelisted UI excerpts, exact transition data, bounded logs, root-relative navigation paths, portable replay files, hashes, byte lengths, and explicit unavailable artifact states;
 - the core replay compiler/executor, with reset, setup checkpoint, final assertion, monotonic budgets, evidence hooks, deterministic/best-effort separation, fixed/reproduced/inconclusive/error classification, trusted issue correlation, and process-local tamper-checked plans copied before asynchronous driver work;
-- `tvdoctor replay ISSUE_ID --report PATH [--target URL]` for deterministic web findings, including strict report/target validation, safe terminal output, truthful execution phases, deterministic exit codes, and rejection of heuristic/best-effort findings before browser construction;
+- `uiproof replay ISSUE_ID --report PATH [--target URL]` for deterministic web findings, including strict report/target validation, safe terminal output, truthful execution phases, deterministic exit codes, and rejection of heuristic/best-effort findings before browser construction;
 - output-boundary security: every public renderer and bundle operation validates and rebuilds a fresh sanitised copy, redacts sensitive environment/evidence keys, escapes target text, preserves caller input, and prevents direct or post-build mutation from leaking secrets.
 
 Verified evidence:
@@ -274,7 +274,7 @@ Implemented:
 - layout replays a streaming-discovered player-settings sequence and proves viewport clipping of a visible control through an isolated pointer probe;
 - performance measures first-response and settled-screen latency against a configurable threshold for the same player-settings route;
 - crash reads bounded application logs for console errors, page errors, crashes, and failed requests;
-- `tvdoctor test URL` orchestrates streaming + web packs, captures per-issue before/after screenshots, UI excerpts, transitions, navigation paths, console logs, replay availability, and writes `report.html`, `report.md`, `ai-report.md`, `report.json`, `stage-ledger.json`, and `inventory.json`;
+- `uiproof test URL` orchestrates streaming + web packs, captures per-issue before/after screenshots, UI excerpts, transitions, navigation paths, console logs, replay availability, and writes `report.html`, `report.md`, `ai-report.md`, `report.json`, `stage-ledger.json`, and `inventory.json`;
 - standard web-pack budgets raised to 1 280 actions / 320 states / 600 s to cover all six stages within their hard limits.
 
 Verified evidence:
@@ -341,7 +341,7 @@ Verified evidence:
 - Full aggregate quality gate (`npm run check`): ESLint zero warnings, strict typecheck, **286 unit tests** (up from 283), 12 fixture tests, 8 driver tests, 4 core integrations (M3 + M8 + M10 + diagnostics), M5 report/replay integration, M6 streaming journey integration, and production builds all passed.
 - Full aggregate quality gate (`npm run check`): ESLint zero warnings, strict typecheck, 283 unit tests, 12 fixture tests, 8 driver tests, 4 core integrations (M3 + M8 + M10 + diagnostics), M5 report/replay integration, M6 streaming journey integration, and production builds all passed.
 
-- Hosted CI: GitHub Actions run [32611169991](https://github.com/Ticklect/tvdoctor/actions/runs/32611169991) passed on `ubuntu-latest` with Node.js 24. All steps green: checkout, npm ci, Playwright Chromium install, build, lint, typecheck, unit tests (286), fixture browser tests, web-driver integration tests, core explorer + M8 + M10 integrations, M5 report/replay integration, M6 streaming journey integration, and the baseline CI example script. This is the first recorded hosted CI execution for TVDoctor. Cross-platform timing flakes were resolved by enabling one retry across all package Playwright configs and increasing settle quiet-window/timeout in M5 and M6 integration drivers.
+- Hosted CI: GitHub Actions run [32611169991](https://github.com/Ticklect/UIProof/actions/runs/32611169991) passed on `ubuntu-latest` with Node.js 24. All steps green: checkout, npm ci, Playwright Chromium install, build, lint, typecheck, unit tests (286), fixture browser tests, web-driver integration tests, core explorer + M8 + M10 integrations, M5 report/replay integration, M6 streaming journey integration, and the baseline CI example script. This is the first recorded hosted CI execution for UIProof. Cross-platform timing flakes were resolved by enabling one retry across all package Playwright configs and increasing settle quiet-window/timeout in M5 and M6 integration drivers.
 
 Milestone 10 gate conclusion: the baseline library correctly detects a single HIGH regression when focus behavior changes, correctly resolves it after restoration, and reports identical for unchanged runs against real-Chromium evidence. A hosted CI workflow proves this end-to-end on a clean Linux runner. The Milestone 11 record below covers the subsequent release hardening.
 
@@ -371,7 +371,7 @@ Gate steps verified in order:
 7. **Logs captured**: `artifacts/milestone-9-gate/fixture-logs.txt` contains `TVDoctorFixture: Fixture launched; initial focus=true` and `TVDoctorFixture: Seeded focus-loss transition activated`.
 8. **Force-stop/relaunch**: `am force-stop` then relaunch restored initial focus; second force-stop performed clean teardown.
 
-Milestone 9 gate conclusion: TVDoctor's controlled native Android TV fixture installs on a disposable real Android TV emulator, launches with correct initial focus, responds to real DPAD input, triggers its one seeded defect (focus loss after Select), captures screenshots and process-filtered logs, and tears down cleanly. This satisfies the M9 vertical-slice requirement; the Milestone 11 record below covers release hardening.
+Milestone 9 gate conclusion: UIProof's controlled native Android TV fixture installs on a disposable real Android TV emulator, launches with correct initial focus, responds to real DPAD input, triggers its one seeded defect (focus loss after Select), captures screenshots and process-filtered logs, and tears down cleanly. This satisfies the M9 vertical-slice requirement; the Milestone 11 record below covers release hardening.
 
 ## Milestone 11 gate record
 
@@ -380,7 +380,7 @@ Status: **exact-candidate evidence controlled by the annotated
 remains valid, but its hosted run and the older `m11-production-stress-proof`
 tag do not prove M6 first-attempt reliability. The controlling tag points to
 `e779e8ab24f81515cf96d2c6dd01a25350fbeff3`, whose GitHub Actions run
-[`32702314158`](https://github.com/Ticklect/tvdoctor/actions/runs/32702314158)
+[`32702314158`](https://github.com/Ticklect/UIProof/actions/runs/32702314158)
 passed on attempt 1. The root-cause, regression, and retry-disabled campaign are
 recorded in [`m11-production-stress-status.md`](./m11-production-stress-status.md).
 
@@ -396,7 +396,7 @@ Verified evidence:
 
 - Package tarballs: npm pack succeeded for all nine publishable packages, producing valid .tgz archives. Each tarball contains compiled ESM JS, declaration files, source maps, package metadata, package licence, and the CLI entry point for the tvdoctor package.
 - Clean consumer install: created a brand-new directory outside the monorepo, ran npm init -y, then installed all nine tarballs via npm install from local paths. Installation completed successfully with no reported vulnerabilities.
-- Consumer CLI execution: npx tvdoctor --help printed correct usage; npx tvdoctor doctor correctly diagnosed Node.js 24 as supported and reported Playwright web adapter availability. Both exited with code 0.
+- Consumer CLI execution: npx uiproof --help printed correct usage; npx uiproof doctor correctly diagnosed Node.js 24 as supported and reported Playwright web adapter availability. Both exited with code 0.
 - Hosted CI run 32613111595: passed in 23m20s on ubuntu-latest with Node.js 24 after the versioning change. All steps green including build, lint, typecheck, unit tests, fixture tests, driver integrations, core explorer + M8 + M10 integrations, M5 report/replay integration, M6 streaming journey integration, and the baseline CI example script.
 - Security: npm audit reports 0 vulnerabilities across the monorepo and the clean consumer install..
 
@@ -411,7 +411,7 @@ Date: 2026-08-23.
 > baseline only. The controlling record is
 > [`docs/m11-production-stress-status.md`](./m11-production-stress-status.md).
 
-Bounded TVDoctor audits were run against eight public production websites using
+Bounded UIProof audits were run against eight public production websites using
 the navigation pack in quick (30 s) or standard (180 s) mode with a maximum of
 300/2500 actions respectively. No authentication was attempted; no access
 controls were bypassed.
@@ -432,7 +432,7 @@ controls were bypassed.
 
 ### Findings classification
 
-No TVDoctor code defects were discovered. However, detailed profiling revealed
+No UIProof code defects were discovered. However, detailed profiling revealed
 important performance characteristics that controlled fixtures did not expose:
 
 ### Snapshot pipeline profiling
@@ -486,7 +486,7 @@ Classification: KNOWN TVDOCTOR LIMITATION -- the deterministic fingerprint model
 requires that page reloads produce identical states. Consent dialogs that
 randomise their rendering violate this assumption. This is documented as a
 limitation rather than a defect because the alternative (fuzzy matching) would
-compromise the deterministic guarantees that are central to TVDoctor's value
+compromise the deterministic guarantees that are central to UIProof's value
 proposition.
 
 - WEBSITE BEHAVIOUR: the site uses SPA virtualisation or consent modals that do not respond to discrete arrow-key focus transitions, which is expected for mouse-first web applications;
@@ -495,7 +495,7 @@ proposition.
 
 ### Boundedness verification
 
-In every case TVDoctor:
+In every case UIProof:
 
 - respected its action/state/duration budgets without exceeding them;
 - produced structurally valid tvdoctor.report/v1 JSON output;
@@ -506,7 +506,7 @@ In every case TVDoctor:
 
 ### Conclusion
 
-Earlier conclusion (superseded): TVDoctor's deterministic reset-and-replay
+Earlier conclusion (superseded): UIProof's deterministic reset-and-replay
 architecture works correctly against real production websites but is inherently
 slower on pages with multi-second load times because each exploratory step
 requires a full page reload. This was described as a deliberate correctness
@@ -515,7 +515,7 @@ trade-off. It also claimed that no generic code changes were required.
 ## Reopened production stress investigation
 
 Status: **closed with evidence**. Component profiling overturned the earlier claim that no
-generic code changes were required. TVDoctor defects were found and fixed in
+generic code changes were required. UIProof defects were found and fixed in
 stable-snapshot option handling, oversized evidence serialization, ambient-churn
 settle behavior, same-origin iframe observation, nonstandard frame children,
 consent diagnostics, and report reproduction handling. Deterministic fixtures now
@@ -526,5 +526,3 @@ M11 aggregate quality gate passed on rerun.
 The controlling evidence, measured before/after results, corrected
 classifications, production reruns, and remaining closure requirements are in
 [`docs/m11-production-stress-status.md`](./m11-production-stress-status.md).
-
-

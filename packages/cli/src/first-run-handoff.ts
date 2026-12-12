@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { ISSUE_SEVERITIES, parseTVDoctorReportJson } from "@tvdoctor/protocol";
 import { sanitiseUntrustedText } from "@tvdoctor/reporters";
 import { inspectReport, type ActionableTriageFinding } from "./node-triage.js";
+import { HANDOFF_COMMAND_HELP_TEXT } from "./cli-help.js";
+import { INDEPENDENTLY_VERIFIABLE_MODAL_RULES } from "./node-verify-workflow.js";
 
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 const MAX_PROJECT_BYTES = 256 * 1024;
@@ -15,11 +17,7 @@ const ORIGINAL_URL = '"REPLACE_WITH_ORIGINAL_AUTHORIZED_URL"';
 const ORIGINAL_JOURNEY = '"REPLACE_WITH_ORIGINAL_JOURNEY_JSON"';
 const ORIGINAL_PROTECTED_LANDMARK = '"REPLACE_WITH_ORIGINAL_PROTECTED_LANDMARK_NAME"';
 const ORIGINAL_PROTECTED_ROLE = "REPLACE_WITH_ORIGINAL_MARKER_ROLE";
-const SAFE_RULES = new Set([
-  "keyboard.modal-focus-escape",
-  "keyboard.modal-tab-focus-loss",
-  "keyboard.modal-open-focus-not-transferred",
-]);
+const SAFE_RULES = INDEPENDENTLY_VERIFIABLE_MODAL_RULES;
 
 export interface FirstRunHandoffOptions {
   /** Canonical report.json or its report bundle directory, never a browser URL. */
@@ -154,7 +152,7 @@ function makeFinding(
   context: Awaited<ReturnType<typeof readReportContext>>,
   complete: boolean,
 ): FirstRunHandoffFinding {
-  const inspect = `tvdoctor findings --report ${quotePath(reportPath)}`;
+  const inspect = `uiproof findings --report ${quotePath(reportPath)}`;
   const verified = finding.artifacts.filter((artifact) => artifact.status === "verified");
   const replayVerified = verified.some((artifact) => artifact.kind === "replay");
   const validIssueId = /^[A-Za-z0-9_.:-]{1,256}$/u.test(finding.id);
@@ -189,11 +187,11 @@ function makeFinding(
     reproduction: { stored: true, freshlyVerified: false },
     commands: {
       inspect,
-      reproduce: canRunnableReplay ? `tvdoctor replay ${finding.id}${parameters}` : null,
+      reproduce: canRunnableReplay ? `uiproof replay ${finding.id}${parameters}` : null,
       verifyFix: independentOracle
-        ? `tvdoctor verify-fix ${finding.id}${parameters} --authorized --sha256 ${context.sha256}` : null,
+        ? `uiproof verify-fix ${finding.id}${parameters} --authorized --sha256 ${context.sha256}` : null,
       regressionCompare: independentOracle
-        ? `tvdoctor verify-fix ${finding.id}${parameters} --authorized --sha256 ${context.sha256} --scan-output "REPLACE_WITH_NEW_DIRECTORY" --compare` : null,
+        ? `uiproof verify-fix ${finding.id}${parameters} --authorized --sha256 ${context.sha256} --scan-output "REPLACE_WITH_NEW_DIRECTORY" --compare` : null,
     },
     caution: !supportedProtectedProof
       ? "Historical protected evidence lacks the original authenticated-content binding. Recapture the unrepaired original; no independent FIXED verdict is possible."
@@ -226,7 +224,7 @@ function makeReviewFinding(
     // Path is replaced in the portable review command; the local offline
     // handoff is able to identify its source route via routeId.
     commands: {
-      inspect: `tvdoctor findings --report ${quotePath("REPLACE_WITH_ORIGINAL_REPORT_JSON")}`,
+      inspect: `uiproof findings --report ${quotePath("REPLACE_WITH_ORIGINAL_REPORT_JSON")}`,
       reproduce: null, verifyFix: null, regressionCompare: null,
     },
     caution: "REVIEW ONLY. Inspect the saved report and independently confirm the observed behaviour on an authorised test target. This is not a verified defect, replay, regression, or FIXED result.",
@@ -371,7 +369,7 @@ export async function createFirstRunHandoff(options: FirstRunHandoffOptions): Pr
 
 export function formatFirstRunHandoff(result: FirstRunHandoff): string {
   const lines = [
-    `TVDoctor handoff: ${result.status} — ${String(result.summary.verified)} original verified, ${String(result.summary.review)} review, ${String(result.summary.incompleteRoutes)} incomplete route(s).`,
+    `UIProof handoff: ${result.status} — ${String(result.summary.verified)} original verified, ${String(result.summary.review)} review, ${String(result.summary.incompleteRoutes)} incomplete route(s).`,
   ];
   for (const [index, finding] of result.findings.entries()) {
     lines.push(`\n${String(index + 1)}. [${finding.classification === "VERIFIED_ORIGINAL" ? "VERIFIED ORIGINAL" : "REVIEW ORIGINAL — UNCONFIRMED"}] ${finding.severity.toUpperCase()} ${finding.issueId}`,
@@ -390,7 +388,7 @@ export function formatFirstRunHandoff(result: FirstRunHandoff): string {
     lines.push(result.status === "INCONCLUSIVE"
       ? "Repair the incomplete scan or missing project route evidence, then rerun before asserting a pass."
       : result.status === "REVIEW_REQUIRED"
-        ? "Review heuristic observations in report.html or with tvdoctor findings --report PATH."
+        ? "Review heuristic observations in report.html or with uiproof findings --report PATH."
         : "No verified original defect in observed bounded coverage; expand real workflow coverage.");
   }
   lines.push("", ...result.caveats.map((caveat) => `Note: ${caveat}`));
@@ -400,7 +398,7 @@ export function formatFirstRunHandoff(result: FirstRunHandoff): string {
 /** Can be called directly from CLI dispatch or with: node dist/first-run-handoff.js --report PATH. */
 export async function runFirstRunHandoffCli(args: readonly string[], io: FirstRunHandoffIo): Promise<number> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    io.writeStdout("Usage: tvdoctor handoff (--report REPORT_JSON_OR_DIR | --project SUMMARY_JSON_OR_DIR) [--json]\nOffline, bounded, no browser or credentials. A handoff is never an independently verified FIXED result.\n");
+    io.writeStdout(HANDOFF_COMMAND_HELP_TEXT);
     return 0;
   }
   let path: string | null = null;

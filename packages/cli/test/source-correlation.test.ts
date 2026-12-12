@@ -136,6 +136,93 @@ describe("source correlation", () => {
     }
   });
 
+  it("keeps exact line and column locations after ignored partial identifier matches", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tvdoctor-source-offsets-"));
+    try {
+      await writeFile(join(root, "a.ts"), 'const ignored = "hero-watch-extra";\r\nconst emoji = "😀";\r\nconst exact = "hero-watch";\r\n');
+      await writeFile(join(root, "b.ts"), 'const absent = "not-a-match";\n'.repeat(100));
+      const result = await correlateSource(root, [
+        verifiedIssue("TVDOCTOR-NAV-OFFSETS0000000000000001", "hero-watch", null, "hero-watch"),
+      ]);
+      expect(result.status).toBe("complete");
+      expect(result.scanned.files).toBe(2);
+      expect(result.findings[0]?.identifiers[0]?.matches).toEqual([
+        { path: "a.ts", line: 3, column: 16 },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("treats astral Unicode letters as identifier boundaries without changing UTF-16 columns", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tvdoctor-source-astral-boundaries-"));
+    const validLine = 'const valid = "😀hero-watch😀";';
+    const exactLine = 'const exact = "hero-watch";';
+    try {
+      await writeFile(
+        join(root, "unicode.ts"),
+        [
+          'const prefix = "𐐀hero-watch";',
+          'const suffix = "hero-watch𐐀";',
+          validLine,
+          exactLine,
+          "",
+        ].join("\r\n"),
+      );
+      const result = await correlateSource(root, [
+        verifiedIssue("TVDOCTOR-NAV-ASTRALBOUNDARY0000000001", "hero-watch", null, "hero-watch"),
+      ]);
+
+      expect(result.status).toBe("complete");
+      expect(result.findings[0]?.identifiers[0]?.matches).toEqual([
+        { path: "unicode.ts", line: 3, column: validLine.indexOf("hero-watch") + 1 },
+        { path: "unicode.ts", line: 4, column: exactLine.indexOf("hero-watch") + 1 },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("matches multiple identifiers in one pass without changing prefix boundaries or identifier ordering", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tvdoctor-source-multipattern-"));
+    const firstLine = 'const long = "hero-watch-extra"; const short = "hero-watch"; const dot = "settings.toggle"; const dollar = "settings$toggle";';
+    const secondLine = 'const again = "hero-watch";';
+    try {
+      await writeFile(join(root, "matches.ts"), `${firstLine}\r\n${secondLine}\r\n`);
+      const result = await correlateSource(root, [
+        verifiedIssue(
+          "TVDOCTOR-NAV-MULTIPATTERN000000000001",
+          "hero-watch",
+          "hero-watch-extra",
+          "settings.toggle",
+        ),
+        verifiedIssue("TVDOCTOR-NAV-MULTIPATTERN000000000002", "settings$toggle", null, "settings$toggle"),
+      ]);
+
+      expect(result.status).toBe("complete");
+      expect(result.findings[0]?.identifiers.map(({ value }) => value)).toEqual([
+        "hero-watch",
+        "hero-watch-extra",
+        "settings.toggle",
+      ]);
+      expect(result.findings[0]?.identifiers[0]?.matches).toEqual([
+        { path: "matches.ts", line: 1, column: firstLine.indexOf('"hero-watch"') + 2 },
+        { path: "matches.ts", line: 2, column: secondLine.indexOf('"hero-watch"') + 2 },
+      ]);
+      expect(result.findings[0]?.identifiers[1]?.matches).toEqual([
+        { path: "matches.ts", line: 1, column: firstLine.indexOf('"hero-watch-extra"') + 2 },
+      ]);
+      expect(result.findings[0]?.identifiers[2]?.matches).toEqual([
+        { path: "matches.ts", line: 1, column: firstLine.indexOf('"settings.toggle"') + 2 },
+      ]);
+      expect(result.findings[1]?.identifiers[0]?.matches).toEqual([
+        { path: "matches.ts", line: 1, column: firstLine.indexOf('"settings$toggle"') + 2 },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("stops at the configured match bound", async () => {
     const root = await mkdtemp(join(tmpdir(), "tvdoctor-source-bounded-"));
     try {
@@ -149,6 +236,47 @@ describe("source correlation", () => {
       expect(result.status).toBe("bounded");
       expect(result.boundedBy).toContain("matches");
       expect(result.findings[0]?.identifiers[0]?.matches).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("applies the global match bound in identifier order rather than source occurrence order", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tvdoctor-source-global-order-"));
+    try {
+      const source = 'const zebra = "zebra-node"; const alpha = "alpha-node";\r\n';
+      await writeFile(join(root, "source.ts"), source);
+      const result = await correlateSource(root, [
+        verifiedIssue("TVDOCTOR-NAV-GLOBALORDER000000000001", "zebra-node", "alpha-node", null),
+      ], { limits: { maxMatches: 1 } });
+
+      expect(result.status).toBe("bounded");
+      expect(result.boundedBy).toContain("matches");
+      expect(result.findings[0]?.identifiers.map(({ value }) => value)).toEqual(["alpha-node", "zebra-node"]);
+      expect(result.findings[0]?.identifiers[0]?.matches).toEqual([
+        { path: "source.ts", line: 1, column: source.indexOf('"alpha-node"') + 2 },
+      ]);
+      expect(result.findings[0]?.identifiers[1]?.matches).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves per-identifier bound reporting and first-match order", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tvdoctor-source-identifier-bound-"));
+    try {
+      await writeFile(join(root, "source.ts"), 'const first = "hero-watch";\r\nconst second = "hero-watch";\r\n');
+      const result = await correlateSource(
+        root,
+        [verifiedIssue("TVDOCTOR-NAV-IDBOUND000000000000000001", "hero-watch", null, "hero-watch")],
+        { limits: { maxMatchesPerIdentifier: 1 } },
+      );
+
+      expect(result.status).toBe("bounded");
+      expect(result.boundedBy).toContain("matches-per-identifier");
+      expect(result.findings[0]?.identifiers[0]?.matches).toEqual([
+        { path: "source.ts", line: 1, column: 16 },
+      ]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

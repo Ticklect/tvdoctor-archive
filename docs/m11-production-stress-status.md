@@ -4,7 +4,7 @@ Status: **M6 FIRST-ATTEMPT RELIABILITY CLOSED FOR THE TAGGED EXACT
 CANDIDATE**. This is the controlling record for the reopened real-world stress
 phase and M6 reliability closure. The annotated `m11-m6-reliability-proof` tag
 points to `e779e8ab24f81515cf96d2c6dd01a25350fbeff3`; GitHub Actions run
-[`32702314158`](https://github.com/Ticklect/tvdoctor/actions/runs/32702314158)
+[`32702314158`](https://github.com/Ticklect/UIProof/actions/runs/32702314158)
 passed at that exact SHA on attempt 1. The older `m11-production-stress-proof`
 tag remains historical. Changes after the tagged candidate require their own
 final clean and hosted release proof; they do not reopen the documented M6 root
@@ -131,7 +131,7 @@ Chromium leak check after all browser audits/probes:
 
 | Target | Classification | Evidence |
 | --- | --- | --- |
-| BBC iPlayer | `WEBSITE BEHAVIOUR` + `KNOWN TVDOCTOR LIMITATION` | Probe captured cookie controls (`bbccookies-accept-button`, reject) but no modal boundary and no initial focus; TVDoctor safely avoided ambiguous SELECT. Non-modal consent handling remains a limitation. |
+| BBC iPlayer | `WEBSITE BEHAVIOUR` + `KNOWN TVDOCTOR LIMITATION` | Probe captured cookie controls (`bbccookies-accept-button`, reject) but no modal boundary and no initial focus; UIProof safely avoided ambiguous SELECT. Non-modal consent handling remains a limitation. |
 | YouTube | `WEBSITE BEHAVIOUR` + `NETWORK/ENVIRONMENT` | Probe captured focused dialog `Before you continue to YouTube`, accept/reject controls, Google 401, media 403s, feedback 400. Audit reports four console-error issues plus deterministic `remote.consent-wall`. |
 | Channel 4 | `UNKNOWN` | Probe found only one visible focusable skip link, no initial focus, no modal, one hidden same-origin iframe, and an analytics certificate failure. Sparse surface is proven; bot restriction is not. |
 | Pluto TV | `WEBSITE BEHAVIOUR` + `NETWORK/ENVIRONMENT` | Probe found 84 visible focusables, no initial focus, no modal, and four React page errors. Audit sent 68 inputs without a new canonical state. Bot restriction is unsupported. |
@@ -168,7 +168,7 @@ After fix:
 
 Classification: `NETWORK/ENVIRONMENT` or website behaviour for the unresolved
 resource remains to be chosen from the captured URL/request evidence. The
-TVDoctor evidence-capture fault itself is fixed and verified.
+UIProof evidence-capture fault itself is fixed and verified.
 
 ## Regression coverage added so far
 
@@ -351,7 +351,7 @@ serve as final proof for the later M6 first-attempt reliability closure. The
 final M6 candidate was `e779e8ab24f81515cf96d2c6dd01a25350fbeff3`; its clean
 local gate is recorded in the annotated `m11-m6-reliability-proof` tag, and
 GitHub Actions run
-[`32702314158`](https://github.com/Ticklect/tvdoctor/actions/runs/32702314158)
+[`32702314158`](https://github.com/Ticklect/UIProof/actions/runs/32702314158)
 passed on attempt 1 with no retry or flaky marker. This closes the M6-specific
 proof.
 
@@ -381,7 +381,7 @@ the exact CLI M7 integration passed first attempt in 7.3 minutes with retries
 disabled.
 
 Hosted proof: GitHub Actions run
-[`32764545521`](https://github.com/Ticklect/tvdoctor/actions/runs/32764545521)
+[`32764545521`](https://github.com/Ticklect/UIProof/actions/runs/32764545521)
 passed at the exact SHA on attempt 1 in about 35 minutes. All steps were green:
 build, lint, typecheck, unit tests, fixture browser tests, web-driver
 integration, core explorer/carousel/baseline integrations, M5 report/replay,

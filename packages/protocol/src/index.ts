@@ -8,3 +8,5 @@ export * from "./replay.js";
 export * from "./report.js";
 export * from "./validation.js";
 export * from "./json-schema.js";
+export * from "./security.js";
+export * from "./ui-tree.js";

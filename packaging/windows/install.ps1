@@ -90,19 +90,19 @@ $releaseRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $payload = Join-Path $releaseRoot "packages"
 $appPackage = Join-Path $releaseRoot "app-package.json"
 if (-not (Test-Path -LiteralPath $payload -PathType Container)) {
-  throw "TVDoctor package payload is missing: $payload"
+  throw "UIProof package payload is missing: $payload"
 }
 if (-not (Test-Path -LiteralPath $appPackage -PathType Leaf)) {
-  throw "TVDoctor installer manifest is missing: $appPackage"
+  throw "UIProof installer manifest is missing: $appPackage"
 }
 $manifest = Get-Content -LiteralPath $appPackage -Raw | ConvertFrom-Json
 $version = [string]$manifest.version
 if ([string]::IsNullOrWhiteSpace($version)) {
-  throw "TVDoctor installer manifest does not declare a version."
+  throw "UIProof installer manifest does not declare a version."
 }
 
 if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
-  $InstallRoot = Join-Path $env:LOCALAPPDATA "TVDoctor\$version"
+  $InstallRoot = Join-Path $env:LOCALAPPDATA "UIProof\$version"
 }
 if ([string]::IsNullOrWhiteSpace($CommandDirectory)) {
   $CommandDirectory = (& npm prefix -g).Trim()
@@ -116,26 +116,26 @@ $CommandDirectory = [IO.Path]::GetFullPath($CommandDirectory)
 $rootPath = [IO.Path]::GetPathRoot($InstallRoot)
 if ([string]::IsNullOrWhiteSpace($rootPath) -or
     $InstallRoot.TrimEnd("\", "/") -eq $rootPath.TrimEnd("\", "/")) {
-  throw "Refusing to install TVDoctor into a filesystem root: $InstallRoot"
+  throw "Refusing to install UIProof into a filesystem root: $InstallRoot"
 }
-$defaultInstallRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "TVDoctor\$version"))
+$defaultInstallRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "UIProof\$version"))
 $sentinel = Join-Path $InstallRoot $InstallSentinelName
 $legacyCli = Join-Path $InstallRoot "node_modules\tvdoctor\dist\bin.js"
-$launcher = Join-Path $CommandDirectory "tvdoctor.cmd"
+$launcher = Join-Path $CommandDirectory "uiproof.cmd"
 $installMetadata = Get-TVDoctorInstallMetadata -Path $sentinel -ExpectedInstallRoot $InstallRoot
 if (Test-Path -LiteralPath $InstallRoot) {
   $owned = $null -ne $installMetadata
   $legacyOwned = $InstallRoot -eq $defaultInstallRoot -and (Test-Path -LiteralPath $legacyCli -PathType Leaf)
   $empty = @(Get-ChildItem -LiteralPath $InstallRoot -Force -ErrorAction Stop).Count -eq 0
   if (-not $owned -and -not $legacyOwned -and -not $empty) {
-    throw "Refusing to replace an existing directory that is not owned by TVDoctor: $InstallRoot"
+    throw "Refusing to replace an existing directory that is not owned by UIProof: $InstallRoot"
   }
 }
 if ($null -ne $installMetadata -and
     -not [string]::IsNullOrWhiteSpace([string]$installMetadata.commandDirectory)) {
   $recordedCommandDirectory = [IO.Path]::GetFullPath([string]$installMetadata.commandDirectory)
   if ($recordedCommandDirectory -ne $CommandDirectory) {
-    throw "Refusing to move an existing TVDoctor install to a different launcher directory. Recorded launcher directory: $recordedCommandDirectory"
+    throw "Refusing to move an existing UIProof install to a different launcher directory. Recorded launcher directory: $recordedCommandDirectory"
   }
 }
 if (Test-Path -LiteralPath $launcher -PathType Leaf) {
@@ -156,11 +156,11 @@ if (Test-Path -LiteralPath $launcher -PathType Leaf) {
     $ownedLauncher = $launcherText -like "*$InstallRoot*"
   }
   if (-not $ownedLauncher) {
-    throw "Refusing to overwrite existing tvdoctor.cmd that is not owned by this TVDoctor install: $launcher"
+    throw "Refusing to overwrite existing uiproof.cmd that is not owned by this UIProof install: $launcher"
   }
 }
 
-Write-Host "Installing TVDoctor $version into $InstallRoot"
+Write-Host "Installing UIProof $version into $InstallRoot"
 if (Test-Path -LiteralPath $InstallRoot) {
   Remove-Item -LiteralPath $InstallRoot -Recurse -Force
 }
@@ -179,7 +179,7 @@ Push-Location $InstallRoot
 try {
   npm install --ignore-scripts --no-audit --no-fund --package-lock=false
   if ($LASTEXITCODE -ne 0) {
-    throw "npm failed to install the local TVDoctor release payload."
+    throw "npm failed to install the local UIProof release payload."
   }
 } finally {
   Pop-Location
@@ -187,7 +187,7 @@ try {
 
 $cli = Join-Path $InstallRoot "node_modules\tvdoctor\dist\bin.js"
 if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
-  throw "TVDoctor installed but the CLI entry point is missing."
+  throw "UIProof installed but the CLI entry point is missing."
 }
 
 New-Item -ItemType Directory -Path $CommandDirectory -Force | Out-Null
@@ -200,15 +200,15 @@ Set-Content -LiteralPath $launcher -Value $launcherBody -Encoding ASCII
 $installedVersion = & $launcher --version
 $versionExitCode = $LASTEXITCODE
 $installedVersionText = ([string]($installedVersion | Select-Object -First 1)).Trim()
-if ($versionExitCode -ne 0 -or $installedVersionText -ne "tvdoctor $version") {
-  throw "The installed TVDoctor command failed its version check. Expected 'tvdoctor $version', found '$installedVersionText' (exit $versionExitCode)."
+if ($versionExitCode -ne 0 -or $installedVersionText -ne "uiproof $version") {
+  throw "The installed UIProof command failed its version check. Expected 'uiproof $version', found '$installedVersionText' (exit $versionExitCode)."
 }
 
 if ($SetupChromium) {
   Write-Host "Installing the matched Chromium runtime..."
   & $launcher setup
   if ($LASTEXITCODE -ne 0) {
-    throw "TVDoctor installed, but Chromium setup failed."
+    throw "UIProof installed, but Chromium setup failed."
   }
 }
 
@@ -216,9 +216,9 @@ if ($SetupChromium) {
 $doctorExitCode = $LASTEXITCODE
 if ($doctorExitCode -ne 0) {
   if ($SetupChromium) {
-    throw "TVDoctor installed, but doctor reported an environment failure after Chromium setup."
+    throw "UIProof installed, but doctor reported an environment failure after Chromium setup."
   }
-  Write-Warning "TVDoctor doctor found an environment prerequisite that is not ready yet. Run 'tvdoctor setup' and then 'tvdoctor doctor' after installation."
+  Write-Warning "UIProof doctor found an environment prerequisite that is not ready yet. Run 'uiproof setup' and then 'uiproof doctor' after installation."
 }
 
 $launcherHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $launcher).Hash.ToLowerInvariant()
@@ -232,18 +232,18 @@ $launcherHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $launcher).Hash.ToL
 } | ConvertTo-Json | Set-Content -LiteralPath $sentinel -Encoding UTF8
 
 if (-not (Test-DirectoryOnPath -Directory $CommandDirectory)) {
-  Write-Warning "TVDoctor launcher directory is not on PATH: $CommandDirectory. Add it to PATH or run '$launcher' directly."
+  Write-Warning "UIProof launcher directory is not on PATH: $CommandDirectory. Add it to PATH or run '$launcher' directly."
 } else {
-  $resolvedCommand = Get-Command "tvdoctor.cmd" -ErrorAction SilentlyContinue
+  $resolvedCommand = Get-Command "uiproof.cmd" -ErrorAction SilentlyContinue
   if ($null -eq $resolvedCommand -or [IO.Path]::GetFullPath($resolvedCommand.Source) -ne $launcher) {
-    Write-Warning "Another tvdoctor command is being resolved before the installed launcher. Run '$launcher' directly or fix PATH ordering."
+    Write-Warning "Another uiproof command is being resolved before the installed launcher. Run '$launcher' directly or fix PATH ordering."
   }
 }
 
 Write-Host ""
-Write-Host "TVDoctor $version is installed."
+Write-Host "UIProof $version is installed."
 Write-Host "Launcher: $launcher"
 if (-not $SetupChromium) {
-  Write-Host "Next: run 'tvdoctor setup' once to install the matched Chromium runtime."
+  Write-Host "Next: run 'uiproof setup' once to install the matched Chromium runtime."
 }
-Write-Host "Then run 'tvdoctor doctor' to check the machine."
+Write-Host "Then run 'uiproof doctor' to check the machine."

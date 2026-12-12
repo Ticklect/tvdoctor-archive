@@ -25,6 +25,8 @@ export interface AndroidObserverClientOptions {
   readonly connectTimeoutMs?: number;
   readonly requestTimeoutMs?: number;
   readonly signal?: AbortSignal;
+  /** Cancellation of connection establishment only; does not own the live session. */
+  readonly connectSignal?: AbortSignal;
   readonly createSocket?: (port: number, host: string) => Socket;
 }
 
@@ -79,11 +81,14 @@ export class AndroidObserverClient implements AndroidObserverConnection {
   }
 
   static async connect(options: AndroidObserverClientOptions): Promise<AndroidObserverClient> {
+    const connectSignal = options.connectSignal === undefined ? options.signal
+      : options.signal === undefined ? options.connectSignal
+        : AbortSignal.any([options.signal, options.connectSignal]);
     const host = options.host ?? "127.0.0.1";
     if (!Number.isSafeInteger(options.port) || options.port <= 0 || options.port > 65_535) {
       throw new TypeError("Android observer port is invalid.");
     }
-    if (options.signal?.aborted === true) throw abortError();
+    if (connectSignal?.aborted === true) throw abortError();
     const socket = (options.createSocket ?? createConnection)(options.port, host);
     const timeoutMs = options.connectTimeoutMs ?? 5_000;
     await new Promise<void>((resolve, reject) => {
@@ -94,7 +99,7 @@ export class AndroidObserverClient implements AndroidObserverConnection {
         clearTimeout(timer);
         socket.off("connect", onConnect);
         socket.off("error", onError);
-        options.signal?.removeEventListener("abort", onAbort);
+        connectSignal?.removeEventListener("abort", onAbort);
         if (error === undefined) resolve();
         else reject(error);
       };
@@ -110,7 +115,7 @@ export class AndroidObserverClient implements AndroidObserverConnection {
       }, timeoutMs);
       socket.once("connect", onConnect);
       socket.once("error", onError);
-      options.signal?.addEventListener("abort", onAbort, { once: true });
+      connectSignal?.addEventListener("abort", onAbort, { once: true });
     });
     const client = new AndroidObserverClient(socket, options);
     let hello: ObserverResponse;
@@ -119,7 +124,7 @@ export class AndroidObserverClient implements AndroidObserverConnection {
         type: "hello",
         token: options.token,
         hostVersion: options.hostVersion,
-      });
+      }, connectSignal === undefined ? {} : { signal: connectSignal });
     } catch (error) {
       client.close(error instanceof Error ? error : new Error(String(error)));
       throw error;

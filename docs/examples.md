@@ -4,13 +4,13 @@ These examples keep the v1 workflow centered on automatic remote-navigation
 discovery. The source packages are versioned `0.1.0`; GitHub Release bundles are
 the documented distribution path for the public preview.
 
-## 1. Prove the packaged path with `tvdoctor demo`
+## 1. Prove the packaged path with `uiproof demo`
 
 After installing the matched Chromium runtime:
 
 ```sh
-tvdoctor setup
-tvdoctor demo
+uiproof setup
+uiproof demo
 ```
 
 The packaged Northstar demo is navigation-only. The proven bounded run completes
@@ -19,7 +19,7 @@ The packaged Northstar demo is navigation-only. The proven bounded run completes
 **REPRODUCED**.
 
 This is **controlled seeded evidence, not a measure of production accuracy**.
-Use it to verify that your TVDoctor installation can launch Chromium, run the
+Use it to verify that your UIProof installation can launch Chromium, run the
 navigation engine, write evidence, correlate a replay, and reproduce the known
 fixture defect. See the [sample report](sample-report.md) for the sanitized
 evidence excerpt.
@@ -29,13 +29,13 @@ evidence excerpt.
 With a built source checkout and a target already running:
 
 ```sh
-npm run tvdoctor -- test http://127.0.0.1:3000 \
+npm run uiproof -- test http://127.0.0.1:3000 \
   --pack navigation \
   --mode quick \
   --output tvdoctor-report
 ```
 
-TVDoctor explores the remote graph itself. You do not supply the expected route,
+UIProof explores the remote graph itself. You do not supply the expected route,
 screen list, or sequence of D-pad presses. Open `report.html`, then check the run
 status before treating zero findings as clean. Navigation scans also write
 `navigation-graph.json` for machine-readable graph data and
@@ -63,11 +63,11 @@ non-successful.
 ## 4. Create and compare a baseline
 
 ```sh
-tvdoctor baseline create \
+uiproof baseline create \
   --report tvdoctor-report/report.json \
   --output tvdoctor-baseline.json
 
-tvdoctor baseline compare \
+uiproof baseline compare \
   --baseline tvdoctor-baseline.json \
   --report current-report/report.json
 ```
@@ -80,7 +80,7 @@ written as JSON also gets a sibling Markdown rendering with the same basename.
 ## 5. Replay one deterministic navigation failure
 
 ```sh
-npm run tvdoctor -- replay ISSUE_ID \
+npm run uiproof -- replay ISSUE_ID \
   --report tvdoctor-report/report.json \
   --target http://127.0.0.1:3000
 ```

@@ -1,14 +1,14 @@
 # Non-MCP fix verification and CI workflow
 
-TVDoctor provides a framework-agnostic Node workflow in
+UIProof provides a framework-agnostic Node workflow in
 `packages/cli/src/node-verify-workflow.ts`. It operates on the original
 `tvdoctor.report/v1` artifact and a running, **explicitly authorized**
 HTTP(S) application. It does not edit the application. The coding agent fixes
-the app; TVDoctor independently retests the original finding.
+the app; UIProof independently retests the original finding.
 
 Use the CLI for scripts, CI, and saved evidence outside an MCP session. To give
 your coding agent the scan and verification tools directly, connect the local
-server. [TVDoctor MCP setup](mcp-server.md)
+server. [UIProof MCP setup](mcp-server.md)
 
 ## Run the complete CLI workflow
 
@@ -18,11 +18,11 @@ authorization to test:
 
 ```powershell
 npm run build:packages
-npm run tvdoctor -- setup
+npm run uiproof -- setup
 
 $url = "http://127.0.0.1:5173/modal"
 $originalDir = Join-Path (Get-Location) "tvdoctor-runs/original-$(Get-Date -Format yyyyMMdd-HHmmss)"
-npm run tvdoctor -- scan $url --input keyboard --mode quick --output $originalDir
+npm run uiproof -- scan $url --input keyboard --mode quick --output $originalDir
 
 # A scan may exit nonzero when it finds bugs; the report and coverage decide
 # whether an independent verification is possible.
@@ -41,7 +41,7 @@ server at the same URL. Do not replace or edit the original report. First
 independently check the original failure:
 
 ```powershell
-npm run tvdoctor -- verify-fix $originalIssueId --report $originalReport `
+npm run uiproof -- verify-fix $originalIssueId --report $originalReport `
   --target $url --authorized --sha256 $originalSha
 
 if ($LASTEXITCODE -ne 0) { throw "Verification failed or is inconclusive; review JSON stdout" }
@@ -53,7 +53,7 @@ comparison, reserving a new output directory:
 ```powershell
 $freshDir = Join-Path (Get-Location) "tvdoctor-runs/recheck-$(Get-Date -Format yyyyMMdd-HHmmss)"
 if (Test-Path -LiteralPath $freshDir) { throw "Choose a new scan output directory" }
-npm run tvdoctor -- verify-fix $originalIssueId --report $originalReport `
+npm run uiproof -- verify-fix $originalIssueId --report $originalReport `
   --target $url --authorized --sha256 $originalSha `
   --scan-output $freshDir --compare
 
@@ -102,7 +102,7 @@ Its source API also supports embedding the same checks in a framework-agnostic
 Node CI runner. The implemented CLI command surface is:
 
 ```text
-tvdoctor verify-fix EXACT_ID --report ORIGINAL/report.json \
+uiproof verify-fix EXACT_ID --report ORIGINAL/report.json \
   --target http://127.0.0.1:5173/route --authorized \
   [--sha256 SHA256] [--journey PATH] \
   [--scan-output NEW_DIRECTORY --compare]

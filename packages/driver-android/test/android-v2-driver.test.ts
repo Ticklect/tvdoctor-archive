@@ -96,6 +96,7 @@ class FakeExecutor implements AdbCommandExecutor {
   appPid = "321";
   manufacturer = "Google";
   buildFingerprint = "google/tv/atv";
+  propertyDumpOverride: string | null = null;
   mediaSessionResult: AdbCommandResult | null = null;
   screenshotResult: AdbCommandResult | null = null;
   focusedPackageAfterScreenshot: string | null = null;
@@ -138,13 +139,15 @@ class FakeExecutor implements AdbCommandExecutor {
     else if (joined.includes("settings get secure enabled_accessibility_services")) {
       stdout = this.enabled ? "org.tvdoctor.observer/.ObserverAccessibilityService" : "null";
     } else if (joined.includes("forward tcp:0")) stdout = "45678";
-    else if (joined.includes("ro.product.manufacturer")) stdout = this.manufacturer;
-    else if (joined.includes("ro.product.model")) stdout = "sdk_google_atv64_x86_64";
-    else if (joined.includes("ro.build.version.sdk")) stdout = "36";
-    else if (joined.includes("ro.build.version.release")) stdout = "16";
-    else if (joined.includes("ro.build.fingerprint")) stdout = this.buildFingerprint;
-    else if (joined.includes("ro.build.characteristics")) stdout = "tv";
-    else if (joined.includes("ro.product.cpu.abilist")) stdout = "x86_64";
+    else if (joined.endsWith(" shell getprop")) stdout = this.propertyDumpOverride ?? [
+      `[ro.product.manufacturer]: [${this.manufacturer}]`,
+      "[ro.product.model]: [sdk_google_atv64_x86_64]",
+      "[ro.build.version.sdk]: [36]",
+      "[ro.build.version.release]: [16]",
+      `[ro.build.fingerprint]: [${this.buildFingerprint}]`,
+      "[ro.build.characteristics]: [tv]",
+      "[ro.product.cpu.abilist]: [x86_64]",
+    ].join("\n");
     else if (joined.includes("wm size")) stdout = "Physical size: 1920x1080";
     else if (joined.includes("wm density")) stdout = "Physical density: 213";
     else if (joined.includes("dumpsys window")) {
@@ -193,6 +196,41 @@ class FakeObserver implements AndroidObserverConnection {
   }
 
   close(): void { this.closed = true; }
+}
+
+class StableTreeObserver extends FakeObserver {
+  readonly tree = [
+    { ...NODE, focused: true },
+    { ...NODE, stableId: "org.example.tv:id/pause", name: "Pause", text: "Pause", focused: false },
+    { ...NODE, stableId: "org.example.tv:id/settings", name: "Settings", text: "Settings", focused: false },
+  ];
+  focusedStableId: string = NODE.stableId;
+
+  override async request(request: ObserverRequestPayload): Promise<ObserverResponse> {
+    const response = await super.request(request);
+    if (response.state === undefined) return response;
+    const full = request.type === "resync" || (request.type === "current_state" && request.forceFull === true);
+    const focusedNode = this.tree.find((node) => node.stableId === this.focusedStableId);
+    const stateWithoutNodes = { ...response.state };
+    delete stateWithoutNodes.nodes;
+    return {
+      ...response,
+      state: {
+        ...stateWithoutNodes,
+        focused: focusedNode === undefined ? null : {
+          stableId: focusedNode.stableId,
+          role: focusedNode.role,
+          name: focusedNode.name,
+          bounds: focusedNode.bounds,
+        },
+        stateFingerprint: this.focusedStableId === NODE.stableId ? "a".repeat(64) : "b".repeat(64),
+        treeChanged: full,
+        nodeCount: this.tree.length,
+        maxDepth: 0,
+        ...(full ? { nodes: this.tree } : {}),
+      },
+    };
+  }
 }
 
 class MutableWindowObserver extends FakeObserver {
@@ -254,7 +292,7 @@ class AlternatingLaunchObserver extends FakeObserver {
 }
 
 class GatedObserver extends FakeObserver {
-  gateType: "begin_action" | "current_state" | null = null;
+  gateType: "begin_action" | "current_state" | "resync" | null = null;
   gateStarted: (() => void) | null = null;
   releaseGate: (() => void) | null = null;
 
@@ -417,7 +455,7 @@ function createDriver(
     sha256: OBSERVER_SHA256,
     certificateSha256: "d".repeat(64),
   },
-  options: Pick<AndroidTvDriverOptions, "platform"> = {},
+  options: Pick<AndroidTvDriverOptions, "platform" | "createObserverClient" | "signal"> = {},
 ): AndroidTvDriver {
   return new AndroidTvDriver({
     ...options,
@@ -425,7 +463,7 @@ function createDriver(
     executor,
     tokenFactory: () => TOKEN,
     observerAsset,
-    createObserverClient: async () => observer,
+    createObserverClient: options.createObserverClient ?? (async () => observer),
     settleTimeoutMs: 50,
     quietWindowMs: 5,
     noResponseGraceMs: 10,
@@ -435,6 +473,104 @@ function createDriver(
 }
 
 describe("Android V2 observer-backed driver", () => {
+  it("uses launch cancellation only during observer connection establishment", async () => {
+    const launchController = new AbortController();
+    const lifetimeController = new AbortController();
+    const observer = new FakeObserver();
+    const driver = createDriver(new FakeExecutor(), observer, undefined, {
+      signal: lifetimeController.signal,
+      createObserverClient: async (options) => {
+        expect(options.signal).toBe(lifetimeController.signal);
+        expect(options.connectSignal).toBeDefined();
+        options.signal?.addEventListener("abort", () => observer.close(), { once: true });
+        return observer;
+      },
+    });
+    await driver.launch({ id: "org.example.tv", launchUri: ".MainActivity" }, { signal: launchController.signal });
+    launchController.abort();
+    expect(observer.closed).toBe(false);
+    await expect(driver.snapshot()).resolves.toMatchObject({ uiTree: { status: "available" } });
+    lifetimeController.abort();
+    expect(observer.closed).toBe(true);
+    await driver.close();
+  });
+
+  it("reuses an unchanged cached focus tree and clones only nodes affected by focus movement", async () => {
+    const observer = new StableTreeObserver();
+    const driver = createDriver(new FakeExecutor(), observer);
+    await driver.launch({ id: "org.example.tv", launchUri: ".MainActivity" });
+
+    const first = await driver.snapshot();
+    const second = await driver.snapshot();
+    expect(first.uiTree.status).toBe("available");
+    expect(second.uiTree.status).toBe("available");
+    if (first.uiTree.status !== "available" || second.uiTree.status !== "available") {
+      throw new Error("Expected target UI trees to be available.");
+    }
+    expect(first.uiTree.value).not.toBe(observer.tree);
+    expect(first.uiTree.value[0]).not.toBe(observer.tree[0]);
+    expect(second.uiTree.value).toBe(first.uiTree.value);
+
+    observer.focusedStableId = "org.example.tv:id/pause";
+    const third = await driver.snapshot();
+    expect(third.uiTree.status).toBe("available");
+    if (third.uiTree.status !== "available") throw new Error("Expected updated target UI tree to be available.");
+    expect(third.uiTree.value).not.toBe(second.uiTree.value);
+    expect(third.uiTree.value.map((node) => node.focused)).toEqual([false, true, false]);
+    expect(third.uiTree.value[0]).not.toBe(second.uiTree.value[0]);
+    expect(third.uiTree.value[1]).not.toBe(second.uiTree.value[1]);
+    expect(third.uiTree.value[2]).toBe(second.uiTree.value[2]);
+    await driver.close();
+  });
+
+  it("collects device properties in one ADB command and reuses cached metadata", async () => {
+    const executor = new FakeExecutor();
+    const driver = createDriver(executor, new FakeObserver());
+    const first = await driver.getDeviceMetadata();
+    expect(first).toMatchObject({
+      serial: "emulator-5554", manufacturer: "Google", model: "sdk_google_atv64_x86_64",
+      sdkLevel: 36, release: "16", buildFingerprint: "google/tv/atv",
+      characteristics: ["tv"], supportedAbis: ["x86_64"],
+      displayWidth: 1920, displayHeight: 1080, displayDensityDpi: 213,
+      isTelevision: true,
+    });
+    expect(executor.calls.map((call) => call.join(" "))).toEqual([
+      "-s emulator-5554 shell getprop",
+      "-s emulator-5554 shell wm size",
+      "-s emulator-5554 shell wm density",
+    ]);
+    expect(await driver.getDeviceMetadata()).toBe(first);
+    expect(executor.calls).toHaveLength(3);
+    expect(await driver.getDeviceMetadata(true)).toEqual(first);
+    expect(executor.calls).toHaveLength(6);
+    await driver.close();
+  });
+
+  it("treats missing or invalid Android properties as unavailable while retaining valid values", async () => {
+    const executor = new FakeExecutor();
+    executor.propertyDumpOverride = [
+      "[ro.product.manufacturer]: [Amazon]",
+      "[ro.product.model]: [Fire TV Stick]",
+      "[ro.build.version.sdk]: [invalid]",
+      "[ro.build.version.release]: [14]",
+      "[ro.build.fingerprint]: [amazon/fire_tv]",
+      "[ro.build.characteristics]: [tv,leanback]",
+      "badly formatted property line",
+    ].join("\r\n");
+    const driver = createDriver(executor, new FakeObserver());
+    expect(await driver.getDeviceMetadata()).toMatchObject({
+      manufacturer: "Amazon", model: "Fire TV Stick", sdkLevel: null,
+      release: "14", characteristics: ["tv", "leanback"],
+      supportedAbis: [], isTelevision: true,
+    });
+    executor.propertyDumpOverride = "[ro.product.manufacturer]: [Amazon]";
+    expect(await driver.getDeviceMetadata(true)).toMatchObject({
+      manufacturer: "Amazon", model: null, sdkLevel: null,
+      release: null, characteristics: [], supportedAbis: [],
+    });
+    await driver.close();
+  });
+
   it("records a redacted cross-package boundary without exposing foreign UI content", async () => {
     const observer = new CrossPackageObserver();
     const driver = createDriver(new FakeExecutor(), observer);
@@ -463,8 +599,29 @@ describe("Android V2 observer-backed driver", () => {
     await driver.launch({ id: "org.example.tv", launchUri: ".MainActivity" });
     executor.focusedPackageOverride = "com.google.android.tvlauncher";
 
-    await expect(driver.press("RIGHT")).resolves.toMatchObject({ outcome: "failed" });
+    await expect(driver.press("RIGHT")).resolves.toMatchObject({
+      outcome: "failed",
+      failureCode: "target-foreground-lost-before-input",
+    });
     expect(executor.calls.some((call) => call.join(" ").includes("input keyevent KEYCODE_DPAD_RIGHT"))).toBe(false);
+    await driver.close();
+  });
+
+  it("treats a lost input acknowledgement as uncertain without retrying", async () => {
+    class LostAcknowledgementExecutor extends FakeExecutor {
+      override async execute(args: readonly string[], options?: AdbCommandOptions): Promise<AdbCommandResult> {
+        const result = await super.execute(args, options);
+        if (args.includes("keyevent")) throw new Error("Lost input acknowledgement");
+        return result;
+      }
+    }
+    const executor = new LostAcknowledgementExecutor();
+    const driver = createDriver(executor, new FakeObserver());
+    await driver.launch({ id: "org.example.tv", launchUri: ".MainActivity" });
+    const result = await driver.press("RIGHT");
+    expect(result.outcome).toBe("inconclusive");
+    expect(result.failureCode).toBeUndefined();
+    expect(executor.calls.filter((call) => call.includes("keyevent"))).toHaveLength(1);
     await driver.close();
   });
 
@@ -557,7 +714,7 @@ describe("Android V2 observer-backed driver", () => {
     await driver.close();
   });
 
-  it("recovers a signature-incompatible update only for the packaged TVDoctor observer", async () => {
+  it("recovers a signature-incompatible update only for the packaged UIProof observer", async () => {
     const executor = new ObserverSignatureMismatchExecutor();
     const driver = createDriver(executor, new FakeObserver());
 
@@ -603,7 +760,7 @@ describe("Android V2 observer-backed driver", () => {
     await driver.close();
   });
 
-  it("does not uninstall the TVDoctor observer for arbitrary install failures", async () => {
+  it("does not uninstall the UIProof observer for arbitrary install failures", async () => {
     const apkPath = "D:/packaged/tvdoctor-observer.apk";
     const executor = new ObserverInstallFailureExecutor(
       apkPath,
@@ -844,6 +1001,25 @@ describe("Android V2 observer-backed driver", () => {
     const driver = createDriver(executor, observer);
     await driver.launch({ id: "org.example.tv", launchUri: ".MainActivity" });
     expect(observer.resyncCalls).toBeGreaterThanOrEqual(3);
+    await driver.close();
+  });
+
+  it("checks foreground stability while observer resync is pending without skipping either proof", async () => {
+    const executor = new FakeExecutor();
+    const observer = new GatedObserver();
+    observer.gateType = "resync";
+    const gateStarted = new Promise<void>((resolve) => { observer.gateStarted = resolve; });
+    const driver = createDriver(executor, observer);
+    const launching = driver.launch({ id: "org.example.tv", launchUri: ".MainActivity" });
+    await gateStarted;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    const dumpsysDuringResync = executor.calls.filter((call) => call.join(" ").includes("dumpsys window")).length;
+    observer.releaseGate?.();
+    await expect(launching).resolves.toBeUndefined();
+    const totalDumpsys = executor.calls.filter((call) => call.join(" ").includes("dumpsys window")).length;
+    expect(dumpsysDuringResync).toBeGreaterThan(0);
+    expect(totalDumpsys).toBeGreaterThan(dumpsysDuringResync);
+    expect(observer.requests.filter((request) => request.type === "resync").length).toBeGreaterThan(1);
     await driver.close();
   });
 
@@ -1157,6 +1333,50 @@ describe("Android V2 observer-backed driver", () => {
     expect(executor.calls).toEqual([]);
     await driver.close();
     await expect(driver.waitForDeviceReady(10)).rejects.toThrow(/closed/u);
+  });
+
+  it("propagates readiness cancellation into the active ADB command", async () => {
+    const controller = new AbortController();
+    class CancellingExecutor extends FakeExecutor {
+      override async execute(args: readonly string[], options?: AdbCommandOptions): Promise<AdbCommandResult> {
+        const result = await super.execute(args, options);
+        if (args.includes("get-state")) {
+          controller.abort(new Error("Readiness cancelled"));
+          expect(options?.signal?.aborted).toBe(true);
+          options?.signal?.throwIfAborted();
+        }
+        return result;
+      }
+    }
+    const executor = new CancellingExecutor();
+    const driver = createDriver(executor, new FakeObserver());
+    await expect(driver.waitForDeviceReady(1000, { signal: controller.signal })).rejects.toThrow("Readiness cancelled");
+    expect(executor.calls).toHaveLength(1);
+    expect(executor.options[0]?.signal?.aborted).toBe(true);
+    await driver.close();
+  });
+
+  it("includes metadata collection in the readiness deadline", async () => {
+    class SlowMetadataExecutor extends FakeExecutor {
+      override async execute(args: readonly string[], options?: AdbCommandOptions): Promise<AdbCommandResult> {
+        const result = await super.execute(args, options);
+        if (args.at(-1) === "getprop") {
+          await new Promise<void>((resolve) => setTimeout(resolve, 60));
+        }
+        return result;
+      }
+    }
+    const executor = new SlowMetadataExecutor();
+    const driver = createDriver(executor, new FakeObserver());
+    await expect(driver.waitForDeviceReady(30)).rejects.toThrow(/did not become ready/u);
+    expect(executor.calls.some((call) => call.includes("wm"))).toBe(false);
+    await driver.close();
+  });
+
+  it("does not let unsupported keys mask a closed-driver lifecycle error", async () => {
+    const driver = createDriver(new FakeExecutor(), new FakeObserver());
+    await driver.close();
+    await expect(driver.press("SHIFT_TAB")).rejects.toThrow(/closed/u);
   });
 
   it("relaunches when observer state is ready but Android has not focused the target window", async () => {

@@ -85,6 +85,14 @@ export interface SettledActionObservation {
   readonly settled: boolean;
 }
 
+/** Android proved the key was never sent; a verified restoration may retry it. */
+export class UndeliveredForegroundInputError extends Error {
+  constructor() {
+    super("Target foreground changed before input delivery.");
+    this.name = "UndeliveredForegroundInputError";
+  }
+}
+
 function positiveInteger(value: number, name: string): number {
   if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_SETTLING_SNAPSHOTS) {
     throw new TypeError(`${name} must be a positive integer.`);
@@ -109,6 +117,13 @@ function waitWithTimer(durationMs: number): Promise<void> {
 function sameCanonicalState(previous: StateSnapshot, current: StateSnapshot): boolean {
   return computeSnapshotFingerprint(previous).stateIdentity
     === computeSnapshotFingerprint(current).stateIdentity;
+}
+
+/** Missing observations are not evidence of a stable navigation state. */
+export function hasUsableNavigationObservation(snapshot: StateSnapshot): boolean {
+  return snapshot.focusedElement.status === "available"
+    && ((snapshot.location.status === "available" && snapshot.location.value.trim().length > 0)
+      || (snapshot.uiTree.status === "available" && snapshot.uiTree.value.length > 0));
 }
 
 export function normaliseActionSettlingOptions(
@@ -215,6 +230,12 @@ export async function pressAndObserve(
   const actionResult = await driver.press(key, operationOptions);
 
   if (actionResult.outcome === "failed"
+    && actionResult.failureCode === "target-foreground-lost-before-input") {
+    throw new UndeliveredForegroundInputError();
+  }
+
+  if (actionResult.outcome === "failed"
+    || actionResult.failureCode === "web-popup-outside-scope"
     || actionResult.outcome === "inconclusive"
       && settling.strategy !== "stable-snapshot"
       && options.allowUnsettledActions !== true) {
@@ -241,14 +262,13 @@ export async function pressAndObserve(
       snapshotsCaptured,
       snapshotsObserved: 1,
       reusedDriverObservation,
-      settled: actionResult.outcome !== "inconclusive",
+      settled: actionResult.outcome !== "inconclusive" && hasUsableNavigationObservation(snapshot),
     };
   }
 
   // Stable-snapshot mode seeds its equivalence chain from the driver's settled
   // observation when present, then keeps polling canonical snapshots.
   const keyLimits = settling.keyOverrides[key] ?? settling;
-  let stableSnapshots = 1;
   if (actionResult.postActionSnapshot !== undefined) {
     snapshot = actionResult.postActionSnapshot;
     reusedDriverObservation = true;
@@ -257,6 +277,17 @@ export async function pressAndObserve(
     snapshotsCaptured = 1;
   }
   let snapshotsObserved = 1;
+  let stableSnapshots = hasUsableNavigationObservation(snapshot) ? 1 : 0;
+  let previousIdentity: string | undefined;
+  const equivalent = settling.equivalent === sameCanonicalState
+    ? (previous: StateSnapshot, current: StateSnapshot): boolean => {
+        // A settled observation is immutable. Carry its identity into the next
+        // comparison while still fingerprinting every newly captured snapshot.
+        const before = previousIdentity ?? computeSnapshotFingerprint(previous).stateIdentity;
+        previousIdentity = computeSnapshotFingerprint(current).stateIdentity;
+        return before === previousIdentity;
+      }
+    : settling.equivalent;
   while (snapshotsObserved < keyLimits.maxSnapshots
     && stableSnapshots < keyLimits.requiredStableSnapshots) {
     await settling.wait(settling.pollIntervalMs);
@@ -264,9 +295,15 @@ export async function pressAndObserve(
     const nextSnapshot = await driver.snapshot(operationOptions);
     snapshotsCaptured += 1;
     snapshotsObserved += 1;
-    stableSnapshots = settling.equivalent(snapshot, nextSnapshot)
-      ? stableSnapshots + 1
-      : 1;
+    if (!hasUsableNavigationObservation(nextSnapshot)) {
+      stableSnapshots = 0;
+      previousIdentity = undefined;
+    } else if (stableSnapshots === 0) {
+      stableSnapshots = 1;
+      previousIdentity = undefined;
+    } else {
+      stableSnapshots = equivalent(snapshot, nextSnapshot) ? stableSnapshots + 1 : 1;
+    }
     snapshot = nextSnapshot;
   }
   const settled = stableSnapshots >= keyLimits.requiredStableSnapshots;

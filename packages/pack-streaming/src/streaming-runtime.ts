@@ -10,7 +10,10 @@ import type {
 import {
   OperationDeadlineExceeded,
   runWithOperationDeadline,
+  safeErrorMessage,
 } from "@tvdoctor/core";
+
+export { safeErrorMessage } from "@tvdoctor/core";
 import {
   describeStreamingElement,
   focusedEntry,
@@ -60,16 +63,13 @@ export class JourneyStop extends Error {
   }
 }
 
-export function safeErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export class StreamingSession {
   private readonly driver: TVDoctorDriver;
   readonly budgets: StreamingPackBudgets;
   private readonly resetStrategy: ResetStrategy;
   private readonly restoreInitialState: ((options?: DriverOperationOptions) => Promise<void>) | undefined;
   private readonly monotonicNow: () => number;
+  private readonly abortSignal: AbortSignal | undefined;
   private physicalActions = 0;
   private discoveryActions = 0;
   private probeActions = 0;
@@ -88,12 +88,14 @@ export class StreamingSession {
     resetStrategy: ResetStrategy,
     restoreInitialState: ((options?: DriverOperationOptions) => Promise<void>) | undefined,
     monotonicNow: () => number,
+    abortSignal?: AbortSignal,
   ) {
     this.driver = driver;
     this.budgets = budgets;
     this.resetStrategy = resetStrategy;
     this.restoreInitialState = restoreInitialState;
     this.monotonicNow = monotonicNow;
+    this.abortSignal = abortSignal;
     const startedAtMs = monotonicNow();
     if (!Number.isFinite(startedAtMs)) throw new TypeError("monotonicNow must return a finite number.");
     this.startedAtMs = startedAtMs;
@@ -117,7 +119,15 @@ export class StreamingSession {
     return Math.max(0, this.budgets.maxDurationMs - this.elapsed());
   }
 
+  private isCancelled(): boolean {
+    return this.abortSignal?.aborted === true;
+  }
+
   async operation<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (this.isCancelled()) {
+      this.terminal = true;
+      throw new PackStop("cancelled", "The streaming pack was cancelled.");
+    }
     if (this.terminal) {
       throw new PackStop("max-duration", "The streaming pack session is unusable after its duration deadline.");
     }
@@ -125,10 +135,15 @@ export class StreamingSession {
     if (remainingMs <= 0) throw new PackStop("max-duration", "The streaming pack duration budget was exhausted.");
     try {
       return await runWithOperationDeadline(
-        { timeoutMs: Math.max(1, Math.ceil(remainingMs)) },
+        { timeoutMs: Math.max(1, Math.ceil(remainingMs)),
+          ...(this.abortSignal === undefined ? {} : { signal: this.abortSignal }) },
         operation,
       );
     } catch (error) {
+      if (this.isCancelled()) {
+        this.terminal = true;
+        throw new PackStop("cancelled", "The streaming pack was cancelled.");
+      }
       if (!(error instanceof OperationDeadlineExceeded)) throw error;
       this.terminal = true;
       throw new PackStop("max-duration", "The streaming pack duration budget was exhausted during a driver operation.");
@@ -144,7 +159,10 @@ export class StreamingSession {
     }
   }
 
-  async snapshot(): Promise<StateSnapshot> {
+  private async captureSnapshot(): Promise<{
+    snapshot: StateSnapshot;
+    identity: string | null;
+  }> {
     try {
       const snapshot = await this.operation((signal) => this.driver.snapshot({ signal }));
       this.snapshots += 1;
@@ -155,11 +173,15 @@ export class StreamingSession {
         }
         this.uniqueStates.add(identity);
       }
-      return snapshot;
+      return { snapshot, identity };
     } catch (error) {
       if (error instanceof PackStop) throw error;
       throw new PackStop("driver-error", `Driver snapshot failed: ${safeErrorMessage(error)}`);
     }
+  }
+
+  async snapshot(): Promise<StateSnapshot> {
+    return (await this.captureSnapshot()).snapshot;
   }
 
   async restore(): Promise<void> {
@@ -185,10 +207,10 @@ export class StreamingSession {
   private validateSafeCheckpoint(
     snapshot: StateSnapshot,
     checkpoint: SelectCheckpoint,
+    identity: string | null,
   ): void {
     const entry = uniqueDescriptorEntry(snapshot, checkpoint.descriptor);
     const focused = focusedEntry(snapshot);
-    const identity = semanticStateIdentity(snapshot);
     if (
       entry === null
       || focused === null
@@ -209,10 +231,10 @@ export class StreamingSession {
     descriptor: StreamingElementDescriptor,
     kind: ActionKind,
   ): Promise<ActionResult> {
-    const snapshot = await this.snapshot();
+    const capture = await this.captureSnapshot();
+    const { snapshot, identity } = capture;
     const entry = uniqueDescriptorEntry(snapshot, descriptor);
     const focused = focusedEntry(snapshot);
-    const identity = semanticStateIdentity(snapshot);
     if (
       entry === null
       || focused === null
@@ -290,7 +312,8 @@ export class StreamingSession {
             "A replayed SELECT had no trusted semantic checkpoint; activation was withheld.",
           );
         }
-        this.validateSafeCheckpoint(await this.snapshot(), checkpoint);
+        const capture = await this.captureSnapshot();
+        this.validateSafeCheckpoint(capture.snapshot, checkpoint, capture.identity);
         await this.press(key, kind, true);
       } else {
         await this.press(key, kind);
@@ -317,7 +340,8 @@ export class StreamingSession {
               "A replayed SELECT had no trusted semantic checkpoint; activation was withheld.",
             );
           }
-          this.validateSafeCheckpoint(await this.snapshot(), checkpoint);
+          const capture = await this.captureSnapshot();
+          this.validateSafeCheckpoint(capture.snapshot, checkpoint, capture.identity);
         }
         const result = await this.press(key, "replay", key === "SELECT");
         travelled.push(key);

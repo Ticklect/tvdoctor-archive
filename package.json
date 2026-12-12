@@ -2,7 +2,7 @@
   "name": "tvdoctor-monorepo",
   "version": "0.0.0",
   "private": true,
-  "description": "TVDoctor local MCP tools and CLI for finding UI bugs and verifying coding agent fixes.",
+  "description": "UIProof local MCP tools and CLI for finding UI bugs and verifying coding agent fixes.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "packageManager": "npm@11.16.0",
@@ -12,7 +12,8 @@
   },
   "workspaces": [
     "packages/*",
-    "fixtures/*"
+    "fixtures/broken-android-tv",
+    "fixtures/broken-streaming-web"
   ],
   "scripts": {
     "build": "npm run build:packages && npm run build:fixture && npm run stage:demo",
@@ -29,7 +30,8 @@
     "test:driver": "npm test --workspace @tvdoctor/driver-web && npm test --workspace @tvdoctor/driver-roku",
     "test:device-proof": "node --test scripts/physical-device-proof.test.mjs scripts/android-security-preflight.test.mjs",
     "test:fixture": "npm test --workspace @tvdoctor/broken-streaming-web",
-    "test:package-smoke": "node --test scripts/package-smoke-cleanup.test.mjs && node scripts/package-smoke.mjs",
+    "test:reliability-lab": "playwright test --config fixtures/reliability-lab-v2/playwright.config.mjs",
+    "test:package-smoke": "node --test scripts/package-smoke-cleanup.test.mjs scripts/windows-shim-command.test.mjs && node scripts/package-smoke.mjs",
     "test:release-preflight": "npm run build && node scripts/package-smoke.mjs --preflight",
     "test:presentation": "node --test scripts/repository-presentation.test.mjs && node scripts/check-repository-presentation.mjs",
     "test:report-integration": "npm run test:integration --workspace @tvdoctor/reporters",
@@ -37,11 +39,13 @@
     "test:unit": "vitest run",
     "test:watch": "vitest",
     "benchmark:real-app": "node scripts/real-app-benchmark.mjs",
+    "uiproof": "node packages/cli/dist/bin.js",
     "tvdoctor": "node packages/cli/dist/bin.js",
-    "typecheck": "tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false && npm run typecheck --workspace @tvdoctor/broken-streaming-web && npm run typecheck --workspace @tvdoctor/driver-web && npm run typecheck --workspace @tvdoctor/driver-roku && npm run typecheck --workspace @tvdoctor/core && npm run typecheck --workspace @tvdoctor/pack-streaming && npm run typecheck --workspace @tvdoctor/reporters",
-    "check": "npm run lint && npm run typecheck && npm run test:presentation && npm run test:device-proof && npm run test && npm run build",
+    "ui": "npm run build:packages && node packages/cli/dist/bin.js ui",
+    "playground": "npm run fixture:dev",
     "mcp": "node packages/cli/dist/mcp-bin.js",
-    "ui": "npm run build:packages && node packages/cli/dist/bin.js ui"
+    "typecheck": "tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false && tsc -p tsconfig.integration.json --pretty false && npm run typecheck --workspace @tvdoctor/broken-streaming-web",
+    "check": "npm run lint && npm run typecheck && npm run test:presentation && npm run test:device-proof && npm run test && npm run build"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

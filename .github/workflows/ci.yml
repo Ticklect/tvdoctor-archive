@@ -1,4 +1,4 @@
-name: TVDoctor CI
+name: UIProof CI
 
 on:
   push:
@@ -40,6 +40,9 @@ jobs:
 
       - name: Install locked dependencies
         run: npm ci
+
+      - name: Install isolated browser test fixtures
+        run: npm ci --prefix fixtures/framework-market
 
       - name: Install Playwright Chromium
         run: npx playwright install chromium --with-deps
@@ -146,6 +149,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      - name: Install isolated browser test fixtures
+        run: npm ci --prefix fixtures/framework-market
+
       - name: Typecheck supported runtime
         run: npm run typecheck
 
@@ -170,7 +176,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content .\packages\cli\package.json -Raw | ConvertFrom-Json).version
-          .\scripts\test-github-release.ps1 -Bundle "artifacts/github-release/TVDoctor-v$version-windows-rehearsal.zip"
+          .\scripts\test-github-release.ps1 -Bundle "artifacts/github-release/UIProof-v$version-windows-rehearsal.zip"
 
   android-emulator:
     name: Android TV observer integration (API 36)

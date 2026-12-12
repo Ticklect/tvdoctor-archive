@@ -1,5 +1,6 @@
 import {
   type CoverageBudget,
+  DIRECTIONAL_KEY_SET as DIRECTIONAL_KEYS,
   ISSUE_SEVERITIES,
   type ArtifactDescriptor,
   type RemotePressStep,
@@ -18,8 +19,6 @@ export function issueCounts(report: TVDoctorReportV1): Readonly<Record<string, n
     report.issues.filter((issue) => issue.severity === severity).length,
   ]));
 }
-
-const DIRECTIONAL_KEYS: ReadonlySet<string> = new Set(["UP", "DOWN", "LEFT", "RIGHT"]);
 
 export function navigationIssues(report: TVDoctorReportV1): readonly TVDoctorIssue[] {
   return report.issues.filter((issue) => issue.pack === "navigation" || issue.transition !== null);
@@ -64,7 +63,7 @@ export function replayTargetOverrideRequired(report: TVDoctorReportV1): boolean 
 }
 
 export function replayCommand(report: TVDoctorReportV1, issueId: string): string {
-  const base = `tvdoctor replay ${issueId} --report report.json`;
+  const base = `uiproof replay ${issueId} --report report.json`;
   return replayTargetOverrideRequired(report)
     ? `${base} --target <ORIGINAL_URL>`
     : base;

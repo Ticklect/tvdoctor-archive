@@ -59,7 +59,7 @@ export function renderNavigationGraphViewer(
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="referrer" content="no-referrer"><title>TVDoctor — Navigation explorer</title>
+<meta name="referrer" content="no-referrer"><title>UIProof — Navigation explorer</title>
 <style>
 :root{color-scheme:dark;font:15px/1.5 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;background:#0a0e17;color:#edf2ff}
 *{box-sizing:border-box}body{margin:0}a{color:#a2dfff}a:hover{color:#fff}button,input,select{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #77dbfc;outline-offset:3px}

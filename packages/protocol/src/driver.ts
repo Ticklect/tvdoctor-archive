@@ -50,6 +50,11 @@ export interface ActionResult {
   readonly timing: ActionTiming;
   readonly message?: string;
   /**
+   * A foreground loss before dispatch permits one retry after verified restoration.
+   * A popup outside scope is a post-dispatch evidence boundary and cannot be retried.
+   */
+  readonly failureCode?: "target-foreground-lost-before-input" | "web-popup-outside-scope";
+  /**
    * Canonical observation captured at the settle boundary for `applied`
    * actions. Optional: drivers that cannot safely produce one omit it, and
    * callers must fall back to `snapshot()`.

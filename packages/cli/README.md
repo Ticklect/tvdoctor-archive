@@ -1,25 +1,25 @@
-# `tvdoctor`
+# UIProof CLI and MCP server (`tvdoctor`)
 
-TVDoctor is a local MCP server and CLI for finding UI bugs and verifying coding
+UIProof is a local MCP server and CLI for finding UI bugs and verifying coding
 agent fixes. The agent inspects findings and changes your application code.
-TVDoctor scans the running browser, records evidence, and independently
+UIProof scans the running browser, records evidence, and independently
 retests supported original findings.
 
 ## Connect your coding agent
 
-From the TVDoctor source checkout, use Node 22.13+ or 24 and run these commands.
+From the UIProof source checkout, use Node 22.13+ or 24 and run these commands.
 
 ```sh
 npm ci
 npm run build:packages
-npm run tvdoctor -- setup
+npm run uiproof -- setup
 ```
 
 Register the compiled `packages/cli/dist/mcp-bin.js` as a local MCP server.
 Run this command from the source checkout to register it with Codex.
 
 ```sh
-codex mcp add tvdoctor -- node "$PWD/packages/cli/dist/mcp-bin.js"
+codex mcp add uiproof -- node "$PWD/packages/cli/dist/mcp-bin.js"
 ```
 
 Open a new agent session in your app project and start your development server.
@@ -66,11 +66,11 @@ bundle and a source checkout.
 From the built source checkout, run the self-contained TV navigation fixture.
 
 ```sh
-npm run tvdoctor -- setup
-npm run tvdoctor -- demo
+npm run uiproof -- setup
+npm run uiproof -- demo
 ```
 
-`tvdoctor demo` serves its packaged Northstar navigation-only fixture on
+`uiproof demo` serves its packaged Northstar navigation-only fixture on
 loopback, runs the real quick navigation engine, and writes the normal report
 bundle. The proven demo completes **6 actions, 1 state, 1 issue**: on Home, the
 visible `More info` control is reported by `remote.reachability`, and the stored
@@ -82,8 +82,8 @@ broken fixture. It does not establish production recall, precision, device
 compatibility, or release readiness. See the repository's
 [sample report](../../docs/sample-report.md) and [demo guide](../../docs/demo.md).
 
-`tvdoctor setup` is the explicit preflight: it installs and verifies the
-Playwright Chromium build matched to this TVDoctor version. Web commands can
+`uiproof setup` is the explicit preflight: it installs and verifies the
+Playwright Chromium build matched to this UIProof version. Web commands can
 also attempt setup automatically when Chromium is missing, but explicit setup is
 recommended before CI, demos, or troubleshooting.
 
@@ -95,9 +95,9 @@ self-contained demo. After extracting the bundle, run the commands below.
 
 ```powershell
 .\install.ps1
-tvdoctor setup
-tvdoctor doctor
-tvdoctor start
+uiproof setup
+uiproof doctor
+uiproof start
 ```
 
 The bundle does not require an npm account.
@@ -107,15 +107,15 @@ The bundle does not require an npm account.
 For a framework-agnostic web project, the recommended first workflow is:
 
 ```sh
-npm run tvdoctor -- qa http://127.0.0.1:3000 --source-root .
+npm run uiproof -- qa http://127.0.0.1:3000 --source-root .
 # Save the generated AGENT_REPAIR_BRIEF.md with the original evidence.
 # After the agent edits the app, execute the exact original SHA-pinned
 # verify-fix command only for independently supported keyboard modal rules,
 # or verify all original modal rules in one command:
-npm run tvdoctor -- qa-verify --original PATH/TO/QA_BUNDLE \
+npm run uiproof -- qa-verify --original PATH/TO/QA_BUNDLE \
   --target http://127.0.0.1:3000 --authorized --output PATH/TO/FRESH_VERIFICATION --json
 # Or gate both original repairs and a new post-repair QA scan together:
-npm run tvdoctor -- qa-accept --original PATH/TO/QA_BUNDLE \
+npm run uiproof -- qa-accept --original PATH/TO/QA_BUNDLE \
   --target http://127.0.0.1:3000 --authorized --output PATH/TO/FRESH_ACCEPTANCE --json
 ```
 
@@ -146,8 +146,8 @@ These are **current source-checkout features, not published npm/Windows v0.1.0**
 The lower-level commands remain available:
 
 ```sh
-npm run tvdoctor -- check http://127.0.0.1:3000 --interactions --source-root .
-npm run tvdoctor -- findings --report PATH/TO/report.json --json
+npm run uiproof -- check http://127.0.0.1:3000 --interactions --source-root .
+npm run uiproof -- findings --report PATH/TO/report.json --json
 ```
 
 The new `check` command reuses the actual Chromium keyboard navigation engine,
@@ -164,22 +164,22 @@ From the repository root:
 ```sh
 npm ci
 npm run build
-npm run tvdoctor -- setup
-npm run tvdoctor -- doctor
-npm run tvdoctor -- demo
+npm run uiproof -- setup
+npm run uiproof -- doctor
+npm run uiproof -- demo
 ```
 
 The build stages the Northstar demo into the CLI package, so `demo` does not
 require a separately running Vite fixture.
 In a source checkout, later CLI examples use the same workspace entry point:
-replace a leading `tvdoctor` with `npm run tvdoctor --`.
+replace a leading `tvdoctor` with `npm run uiproof --`.
 
 The CLI also supports independent original-finding verification without MCP:
 
 ```sh
-tvdoctor scan http://127.0.0.1:3000/modal --input keyboard --mode quick --output reports/original
+uiproof scan http://127.0.0.1:3000/modal --input keyboard --mode quick --output reports/original
 # After fixing the actual modal focus issue at the same URL:
-tvdoctor verify-fix ACTUAL_ISSUE_ID --report reports/original/report.json --authorized
+uiproof verify-fix ACTUAL_ISSUE_ID --report reports/original/report.json --authorized
 ```
 
 Use `--scan-output reports/repeat --compare` to request a fresh Chromium scan
@@ -200,12 +200,12 @@ paths, browser Back proof and agent commands, see the
 
 ```sh
 npm run ui
-npm run tvdoctor -- scan http://127.0.0.1:3000 --input keyboard --mode quick
-npm run tvdoctor -- scan http://127.0.0.1:3000 --input keyboard --keyboard-interactions --mode quick
-npm run tvdoctor -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --mode quick
-npm run tvdoctor -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --spa --mode quick
-npm run tvdoctor -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --spa --no-spa-screenshots --mode quick
-npm run tvdoctor -- responsive http://127.0.0.1:3000 --mode quick
+npm run uiproof -- scan http://127.0.0.1:3000 --input keyboard --mode quick
+npm run uiproof -- scan http://127.0.0.1:3000 --input keyboard --keyboard-interactions --mode quick
+npm run uiproof -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --mode quick
+npm run uiproof -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --spa --mode quick
+npm run uiproof -- site http://127.0.0.1:3000 --input keyboard --max-pages 5 --spa --no-spa-screenshots --mode quick
+npm run uiproof -- responsive http://127.0.0.1:3000 --mode quick
 npm run mcp
 ```
 
@@ -262,14 +262,14 @@ With your target already running, use the installed command from the Windows
 bundle:
 
 ```sh
-tvdoctor scan http://127.0.0.1:3000 --mode quick
+uiproof scan http://127.0.0.1:3000 --mode quick
 ```
 
 From a source checkout, use the workspace script instead; `npm ci` does not put
 the workspace binary on your shell PATH:
 
 ```sh
-npm run tvdoctor -- scan http://127.0.0.1:3000 --mode quick
+npm run uiproof -- scan http://127.0.0.1:3000 --mode quick
 ```
 
 `scan` selects the navigation pack; the unreleased source checkout defaults
@@ -278,11 +278,11 @@ to Standard mode (120 seconds, repeated-item compression disabled). Explicit
 `--max-duration-ms`, `--max-actions`, `--max-states`, and `--max-depth`
 override its safety ceilings. A run can still be partial. Use `test` when
 you need additional packs. From a source checkout, prefix these with
-`npm run tvdoctor --` as above:
+`npm run uiproof --` as above:
 
 ```sh
-npm run tvdoctor -- test http://127.0.0.1:3000 --pack navigation --mode standard
-npm run tvdoctor -- test http://127.0.0.1:3000 --pack all --mode deep
+npm run uiproof -- test http://127.0.0.1:3000 --pack navigation --mode standard
+npm run uiproof -- test http://127.0.0.1:3000 --pack all --mode deep
 ```
 
 The Northstar fixture's harmless profile controls are blocked by the normal
@@ -303,19 +303,25 @@ fingerprint before browser startup.
 
 Android TV support is Experimental. A non-interactive APK scan requires Android
 SDK tooling and an authorized TV/emulator; `--device` can be omitted only when
-TVDoctor can unambiguously select the single online device.
+UIProof can unambiguously select the single online device.
 
 ```sh
-tvdoctor test --apk ./app.apk --device emulator-5554 --mode quick
+uiproof test --apk ./app.apk --device emulator-5554 --mode quick
 ```
 
-Use `tvdoctor doctor` to inspect browser readiness plus optional Android ADB,
+On a stable Android button grid, the scanner can suggest directional shortcuts
+through focus states it has already observed. A shortcut can lead to an
+observed transition to another screen. The scanner verifies each physical
+replay input, falls back to a verified root route on divergence, and counts
+all replay inputs against the scan budget.
+
+Use `uiproof doctor` to inspect browser readiness plus optional Android ADB,
 build-tools, device, and Observer readiness. Missing Android tooling does not
 change the web product boundary; it matters when you choose the Android path.
 
 ## Privacy and sharing
 
-Run `tvdoctor privacy` for the static product policy. TVDoctor is local-first and
+Run `uiproof privacy` for the static product policy. UIProof is local-first and
 does not upload report bundles by default. To reduce persisted evidence, use
 `--no-screenshots` on web or Android audits. Web audits additionally support
 `--target-redaction origin`, which stores only the target origin as the public
@@ -325,7 +331,7 @@ no longer be reconstructed.
 Video evidence is deliberately opt-in and web-only:
 
 ```sh
-tvdoctor scan https://your-tv-app.example --record-video
+uiproof scan https://your-tv-app.example --record-video
 ```
 
 `--record-video` may capture sensitive target content. Redaction and evidence
@@ -338,7 +344,7 @@ full capture, retention, and sharing guidance.
 Replay a deterministic issue from a generated report:
 
 ```sh
-tvdoctor replay ISSUE_ID --report tvdoctor-report/report.json
+uiproof replay ISSUE_ID --report tvdoctor-report/report.json
 ```
 
 A standalone replay classifies the issue as reproduced, fixed, inconclusive, or
@@ -357,8 +363,8 @@ independently verified `FIXED`. See [MCP workflow](../../docs/mcp-server.md).
 ## Regression baselines
 
 ```sh
-tvdoctor baseline create --report tvdoctor-report/report.json --output tvdoctor-baseline.json
-tvdoctor baseline compare --baseline tvdoctor-baseline.json --report current-report/report.json
+uiproof baseline create --report tvdoctor-report/report.json --output tvdoctor-baseline.json
+uiproof baseline compare --baseline tvdoctor-baseline.json --report current-report/report.json
 ```
 
 Baseline creation requires a complete reviewed run. Comparison fails closed when
@@ -366,14 +372,14 @@ equivalent observation coverage is unavailable.
 
 ## Future npm usage
 
-TVDoctor is not published to npm yet. Once it is published, the intended package
+UIProof is not published to npm yet. Once it is published, the intended package
 workflow is:
 
 ```sh
 npm install --save-dev tvdoctor
-npx tvdoctor setup
-npx tvdoctor demo
-npx tvdoctor scan http://127.0.0.1:3000 --mode quick
+npx uiproof setup
+npx uiproof demo
+npx uiproof scan http://127.0.0.1:3000 --mode quick
 ```
 
 Global installation would use `npm install --global tvdoctor`. Until publication,
@@ -383,12 +389,12 @@ use the Windows release bundle or source checkout above.
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | Command completed successfully under the requested failure policy; the seeded `tvdoctor demo` also uses `0` only when its expected finding is found and replayed as `REPRODUCED`. |
+| `0` | Command completed successfully under the requested failure policy; the seeded `uiproof demo` also uses `0` only when its expected finding is found and replayed as `REPRODUCED`. |
 | `1` | Findings failed policy, a standalone replay reproduced the issue, a baseline regressed, or a required local environment/device is unavailable. |
 | `2` | Command usage is invalid. |
 | `3` | The result is partial or inconclusive. |
 | `4` | Execution failed before a trustworthy result was produced. |
 
-Reports stay local. TVDoctor does not require an AI service, API key, cloud
-account, or telemetry service. Run `tvdoctor --help` for the complete command
+Reports stay local. UIProof does not require an AI service, API key, cloud
+account, or telemetry service. Run `uiproof --help` for the complete command
 surface.

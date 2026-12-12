@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { fingerprintSnapshot } from "../src/index.js";
 import { computeSnapshotFingerprint } from "../src/fingerprint.js";
+import { HASH32_FIRST_SEED, HASH32_SECOND_SEED, hash32, hash32Step } from "../src/hash32.js";
 
 function control(
   stableId: string,
@@ -164,6 +165,17 @@ describe("state fingerprinting", () => {
     expect(make("https://example.test/watch?video=12&tracking=one").screen.value)
       .toBe(make("https://example.test/watch?video=12&tracking=two").screen.value);
   });
+  it.each(["?", "#/watch?"])("preserves repeated selector order in %s routes", (prefix) => {
+    const make = (query: string) => computeSnapshotFingerprint(snapshot({
+      location: `https://example.test/watch${prefix}${query}`,
+      focusId: "control-left", focusName: "Play", volatileText: "Title",
+    })).stateIdentity;
+    expect(make("id=a&id=b&tab=details")).not.toBe(make("id=b&id=a&tab=details"));
+    expect(make("id=a&id=b&tab=details")).toBe(make("tab=details&id=a&tracking=x&id=b"));
+    expect(make("id=a%26id%3Db")).not.toBe(make("id=a&id=b"));
+    expect(make("id=a%2526id%253Db")).not.toBe(make("id=a%26id%3Db"));
+  });
+
   it("keeps structural ScreenState separate from volatile text and FocusState", () => {
     const first = fingerprintSnapshot(snapshot({
       location: "app://catalog/123?clock=12:01#frame-99",
@@ -602,6 +614,44 @@ describe("state fingerprinting", () => {
     expect(empty.screen.value).not.toBe(first.screen.value);
   });
 
+  it("recomputes collection patterns when the same snapshot node is mutated between calls", () => {
+    const base = snapshot({
+      location: "app://catalog",
+      focusId: "movie-1",
+      focusName: "Movie A",
+      volatileText: "Catalog",
+    });
+    const firstItem: UiNodeSnapshot = {
+      ...control("movie-1", "Movie A", false, 100),
+      selectionState: "off",
+    };
+    const secondItem: UiNodeSnapshot = {
+      ...control("movie-2", "Movie B", false, 300),
+      selectionState: "off",
+    };
+    const collection: UiNodeSnapshot = {
+      ...control("movie-rail", "Rail", false, 0),
+      role: "list",
+      focusable: false,
+      children: [firstItem, secondItem],
+    };
+    const mutableSnapshot: StateSnapshot = {
+      ...base,
+      uiTree: availableObservation([collection]),
+    };
+
+    const beforeMutation = fingerprintSnapshot(mutableSnapshot);
+
+    // Mutate the exact node object that was sampled by the previous call.
+    // It no longer matches the repeated numbered-item pattern, so its stable
+    // identifier and explicit selection state must become material again.
+    Object.assign(firstItem, { stableId: "featured-card", selectionState: "on" as const });
+
+    const afterMutation = fingerprintSnapshot(mutableSnapshot);
+    expect(afterMutation.screen.value).not.toBe(beforeMutation.screen.value);
+    expect(afterMutation.stateValue).not.toBe(beforeMutation.stateValue);
+  });
+
   it("does not split virtualised collection rebindings when card selection and labels change", () => {
     const collection = (selected: number, labels: readonly string[]): StateSnapshot => {
       const base = snapshot({
@@ -743,5 +793,81 @@ describe("state fingerprinting", () => {
     expect(result.screen).toMatchObject({ confidence: "low", signals: ["unavailable"] });
     expect(result.focus).toMatchObject({ confidence: "low", signals: ["unavailable"] });
     expect(result.confidence).toBe("low");
+  });
+
+  it("keeps full normalisation for inputs outside the already-normalised fast path", () => {
+    const base = snapshot({
+      location: "https://example.test/fast-path",
+      focusId: "control-left",
+      focusName: "Play",
+      volatileText: "Same details template",
+    });
+    const withFocus = (stableId: string, role: string, name: string): StateSnapshot => ({
+      ...base,
+      focusedElement: availableObservation({
+        stableId,
+        role,
+        name,
+        bounds: { x: 100, y: 100, width: 160, height: 64 },
+      }),
+    });
+    // Uppercase roles and compatibility characters (NFKC folds mathematical
+    // bold astral letters to ASCII) must still normalise exactly as before;
+    // only plain lowercase ASCII tokens bypass the pipeline.
+    expect(fingerprintSnapshot(withFocus("", "BUTTON", "Play")).stateValue)
+      .toBe(fingerprintSnapshot(withFocus("", "button", "Play")).stateValue);
+    expect(fingerprintSnapshot(withFocus("", "button", "\u{1D400}\u{1D401}")).stateValue)
+      .toBe(fingerprintSnapshot(withFocus("", "button", "ab")).stateValue);
+    expect(fingerprintSnapshot(withFocus("", "button", "  PLAY  ")).stateValue)
+      .toBe(fingerprintSnapshot(withFocus("", "button", "play")).stateValue);
+    // Generated identifiers are still rewritten before any length bounding.
+    expect(fingerprintSnapshot(withFocus("550e8400-e29b-41d4-a716-446655440000", "button", "Play")).stateValue)
+      .toBe(fingerprintSnapshot(withFocus("<uuid>", "button", "Play")).stateValue);
+    expect(fingerprintSnapshot(withFocus("deadbeefcafe1234", "button", "Play")).stateValue)
+      .toBe(fingerprintSnapshot(withFocus("<hex>", "button", "Play")).stateValue);
+  });
+
+  it("keeps virtualised-collection identity invariant under child reordering", () => {
+    const items = ["card-1", "card-2", "card-3", "card-4"].map((id) => control(id, id, false, 0));
+    const withOrder = (ordered: UiNodeSnapshot[], role: string): StateSnapshot => ({
+      capturedAt: "2026-08-20T12:00:00.000Z",
+      location: availableObservation("app://catalog"),
+      focusedElement: availableObservation({ stableId: "card-1", role: "button", name: "card-1", bounds: { x: 0, y: 0, width: 10, height: 10 } }),
+      uiTree: availableObservation([{
+        ...control("root", "Root", false, 0), role, focusable: false, children: ordered,
+      }]),
+    });
+    const reversed = [...items].reverse();
+    // Virtualised collections canonicalise child order (scroll/recycle safe).
+    expect(computeSnapshotFingerprint(withOrder(items, "list")).screenIdentity)
+      .toBe(computeSnapshotFingerprint(withOrder(reversed, "list")).screenIdentity);
+    // Ordinary containers keep document order as part of identity.
+    expect(computeSnapshotFingerprint(withOrder(items, "main")).screenIdentity)
+      .not.toBe(computeSnapshotFingerprint(withOrder(reversed, "main")).screenIdentity);
+  });
+});
+
+describe("hash32 streaming equivalence", () => {
+  it("matches whole-string hashing for arbitrary chunkings and seeds", () => {
+    let seed = 0x2f6e2b1d;
+    const random = (): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const alphabet = [..."abcXYZ019- _\t", "é", "😀", "\u{1D400}", "\u0000", "漢"];
+    for (let trial = 0; trial < 300; trial += 1) {
+      const length = Math.floor(random() * 48);
+      let value = "";
+      for (let index = 0; index < length; index += 1) value += alphabet[Math.floor(random() * alphabet.length)];
+      for (const hashSeed of [HASH32_FIRST_SEED, HASH32_SECOND_SEED, 0, 0xffffffff]) {
+        let streamed = hashSeed >>> 0;
+        for (let index = 0; index < value.length; index += 1) {
+          streamed = hash32Step(streamed, value.charCodeAt(index));
+        }
+        const streamedHex = streamed.toString(16).padStart(8, "0");
+        expect(streamedHex).toBe(hash32(value, hashSeed));
+      }
+    }
+    expect(hash32("", HASH32_FIRST_SEED)).toBe("811c9dc5");
   });
 });

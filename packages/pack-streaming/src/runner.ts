@@ -22,6 +22,7 @@ export async function runStreamingPack(
     options.resetStrategy ?? "reload",
     options.restoreInitialState,
     options.monotonicNow ?? (() => performance.now()),
+    options.signal,
   );
   return runStreamingJourney(session, options, budgets);
 }

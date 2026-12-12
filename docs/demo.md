@@ -1,6 +1,6 @@
 # Demo and exact reproduction
 
-`tvdoctor demo` is the fastest way to see the current v0.1 product path without
+`uiproof demo` is the fastest way to see the current v0.1 product path without
 supplying an application URL or authoring a navigation script. It runs the
 packaged Northstar navigation-only fixture through the same quick navigation
 engine used by normal web scans, writes a regular report bundle, then replays the
@@ -11,11 +11,11 @@ known deterministic failure.
 Install the matched Chromium runtime, then run:
 
 ```sh
-tvdoctor setup
-tvdoctor demo
+uiproof setup
+uiproof demo
 ```
 
-The proven packaged run completes **6 actions, 1 state, 1 issue**. TVDoctor finds
+The proven packaged run completes **6 actions, 1 state, 1 issue**. UIProof finds
 the seeded Home `More info` `remote.reachability` failure and the stored replay
 classifies it as **REPRODUCED**.
 
@@ -60,10 +60,10 @@ Seeded More info D-pad failure VERIFIED
 Replay classification REPRODUCED
 Demo VERIFIED: the seeded D-pad failure was found with deterministic evidence.
 Replay: REPRODUCED
-Replay command: tvdoctor replay TVDOCTOR-NAV-... --report ".../report.json"
+Replay command: uiproof replay TVDOCTOR-NAV-... --report ".../report.json"
 ```
 
-That saved replay command remains usable after `tvdoctor demo` exits: TVDoctor
+That saved replay command remains usable after `uiproof demo` exits: UIProof
 recognises the controlled packaged-demo marker in the report and serves a fresh
 local fixture for replay without restoring the redacted ephemeral URL.
 
@@ -73,13 +73,13 @@ After extracting the Windows bundle:
 
 ```powershell
 .\install.ps1
-tvdoctor setup
-tvdoctor doctor
-tvdoctor demo
+uiproof setup
+uiproof doctor
+uiproof demo
 ```
 
-`tvdoctor setup` explicitly installs and verifies the Chromium build matched to
-this TVDoctor version. The demo and normal web scans can recover by installing a
+`uiproof setup` explicitly installs and verifies the Chromium build matched to
+this UIProof version. The demo and normal web scans can recover by installing a
 missing runtime automatically, but explicit setup is preferable for a predictable
 first run or CI preflight.
 
@@ -90,9 +90,9 @@ From the repository root:
 ```sh
 npm ci
 npm run build
-npm run tvdoctor -- setup
-npm run tvdoctor -- doctor
-npm run tvdoctor -- demo
+npm run uiproof -- setup
+npm run uiproof -- doctor
+npm run uiproof -- demo
 ```
 
 The source build stages the fixture into the CLI package. The demo therefore
@@ -104,8 +104,8 @@ The `tvdoctor` package is not published to npm yet. After a future publication,
 the intended equivalent will be:
 
 ```sh
-npx tvdoctor setup
-npx tvdoctor demo
+npx uiproof setup
+npx uiproof demo
 ```
 
 Until then, use the Windows bundle or source checkout rather than assuming the
@@ -113,14 +113,14 @@ registry command exists.
 
 ## Exit semantics
 
-`tvdoctor demo` exits `0` only when the controlled audit completes, the expected
+`uiproof demo` exits `0` only when the controlled audit completes, the expected
 seeded issue is present with its correlated replay, and replay returns
 `REPRODUCED`. A partial/inconclusive demo exits `3`; invalid usage exits `2`; an
 execution or contract-verification failure exits `4`; missing required local
 runtime support can exit `1`.
 
 That demo-specific success rule is intentionally different from a standalone
-`tvdoctor replay ISSUE_ID`: for a real target, a standalone replay that returns
+`uiproof replay ISSUE_ID`: for a real target, a standalone replay that returns
 `REPRODUCED` exits `1` because the defect is still present.
 
 ## Move from demo to your app
@@ -128,7 +128,7 @@ That demo-specific success rule is intentionally different from a standalone
 Once the demo works, point the navigation-first scan at your own running web app:
 
 ```sh
-tvdoctor scan https://your-tv-app.example --mode quick
+uiproof scan https://your-tv-app.example --mode quick
 ```
 
 Web support is Experimental. Android TV support is also Experimental and has a

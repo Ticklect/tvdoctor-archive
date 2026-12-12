@@ -35,6 +35,39 @@ async function focusedId(driver: PlaywrightWebDriver): Promise<string | undefine
   return availableValue((await driver.snapshot()).focusedElement)?.stableId;
 }
 
+test("rejects an initial page that stays busy", async () => {
+  const driver = new PlaywrightWebDriver({
+    headless: true,
+    settle: { timeoutMs: 160, quietWindowMs: 20, noResponseGraceMs: 20 },
+  });
+  try {
+    await expect(driver.launch({
+      id: "unsettled-launch",
+      launchUri: "data:text/html,<main aria-busy='true'>Loading</main>",
+    })).rejects.toThrow("stability threshold after launch");
+  } finally {
+    await driver.close();
+  }
+});
+
+test("flags a key that opens a popup outside the active tab", async () => {
+  const driver = new PlaywrightWebDriver({ headless: true });
+  const html = `<button autofocus>Open</button><script>
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowRight') window.open('about:blank');
+    });
+  </script>`;
+  try {
+    await driver.launch({ id: "popup-opener", launchUri: `data:text/html,${encodeURIComponent(html)}` });
+    await expect(driver.press("RIGHT")).resolves.toMatchObject({
+      outcome: "inconclusive", failureCode: "web-popup-outside-scope",
+    });
+    expect(await driver.snapshot()).toMatchObject({ location: { status: "available" } });
+  } finally {
+    await driver.close();
+  }
+});
+
 test("initial settling observes animation-frame work without a fixed pre-settle sleep", async () => {
   const calls: string[] = [];
   let evaluation = 0;
@@ -101,6 +134,21 @@ test("video recording is off by default", async ({ baseURL }) => {
   expect(driver.getRecordedVideoPath()).toBeNull();
 });
 
+test("supports an explicit responsive viewport without changing the default TV viewport", async ({ baseURL }) => {
+  const baseline = new PlaywrightWebDriver();
+  const mobile = new PlaywrightWebDriver({ contextOptions: { viewport: { width: 390, height: 844 } } });
+  try {
+    await baseline.launch({ id: "default-tv-viewport", launchUri: requireBaseURL(baseURL) });
+    expect(baseline.getPage().viewportSize()).toEqual({ width: 1280, height: 720 });
+    await mobile.launch({ id: "opt-in-mobile-viewport", launchUri: requireBaseURL(baseURL) });
+    expect(mobile.getPage().viewportSize()).toEqual({ width: 390, height: 844 });
+    expect(availableValue((await mobile.snapshot()).viewport)).toMatchObject({ width: 390, height: 844 });
+    expect(baseline.getPage().viewportSize()).toEqual({ width: 1280, height: 720 });
+  } finally {
+    await Promise.all([baseline.close(), mobile.close()]);
+  }
+});
+
 test("records one bounded browser-context video into the requested directory", async ({ baseURL }, testInfo) => {
   const recordingDirectory = testInfo.outputPath("video");
   const driver = new PlaywrightWebDriver({ recordVideoDirectory: recordingDirectory });
@@ -130,6 +178,8 @@ test("retires the browser session after a cancelled operation", async ({ baseURL
 
 test("maps explicit HOME and media controls to Playwright-supported keyboard keys", () => {
   expect(WEB_REMOTE_KEYBOARD_MAP).toMatchObject({
+    TAB: "Tab",
+    SHIFT_TAB: "Shift+Tab",
     HOME: "Home",
     PLAY_PAUSE: "MediaPlayPause",
     PLAY: "MediaPlay",
@@ -338,6 +388,44 @@ test("observes native and ARIA state conservatively with explicit nulls", async 
   }
 });
 
+test("JSON-string observation transport preserves Unicode, attributes, geometry and explicit nulls", async ({ baseURL }) => {
+  const driver = new PlaywrightWebDriver();
+  await driver.launch({ id: "json-observation-transport", launchUri: requireBaseURL(baseURL) });
+
+  try {
+    await driver.getPage().setContent("<main><button data-tv-id=\"unicode-target\" data-nav=\"Café 世界 🌍 — &#8232; &#8233;\" aria-label=\"Café 世界 🌍\" tabindex=\"0\" style=\"position:absolute;left:13.25px;top:27.5px;width:101.5px;height:44.25px\">Café 世界 🌍</button></main>");
+    await driver.getPage().locator('[data-tv-id="unicode-target"]').focus();
+
+    const snapshot = await driver.snapshot();
+    const target = flattenUiTree(availableValue(snapshot.uiTree))
+      .find((node) => node.stableId === "unicode-target");
+    expect(target).toMatchObject({
+      stableId: "unicode-target",
+      role: "button",
+      name: "Café 世界 🌍",
+      text: "Café 世界 🌍",
+      bounds: { x: 13.25, y: 27.5, width: 101.5, height: 44.25 },
+      focused: true,
+      attributes: { "data-nav": "Café 世界 🌍 — \u2028 \u2029" },
+    });
+    expect(target?.selectionState).toBeNull();
+    expect(target?.valueNow).toBeNull();
+    expect(availableValue(snapshot.focusedElement)).toMatchObject({
+      stableId: "unicode-target",
+      role: "button",
+      name: "Café 世界 🌍",
+      bounds: { x: 13.25, y: 27.5, width: 101.5, height: 44.25 },
+    });
+    expect(availableValue(snapshot.uiTreeMetadata)).toMatchObject({
+      capturedNodeCount: 3,
+      truncated: false,
+      truncationReasons: [],
+    });
+  } finally {
+    await driver.close();
+  }
+});
+
 test("writes a real viewport screenshot and close is idempotent", async ({ baseURL }, testInfo) => {
   const driver = new PlaywrightWebDriver();
   await driver.launch({ id: "broken-streaming", launchUri: requireBaseURL(baseURL) });
@@ -374,6 +462,58 @@ test("a failed launch cleans up lifecycle state", async () => {
   expect(await driver.press("RIGHT")).toMatchObject({ outcome: "failed", message: "No web app is launched." });
   expect((await driver.snapshot()).location.status).toBe("unavailable");
   await driver.close();
+});
+
+test("SHIFT_TAB reverses native browser tab focus while TAB remains forward", async ({ baseURL }) => {
+  const driver = new PlaywrightWebDriver();
+  await driver.launch({ id: "browser-tab-order", launchUri: requireBaseURL(baseURL) });
+
+  try {
+    await driver.getPage().setContent(`
+      <button data-tv-id="first">First</button>
+      <button data-tv-id="second">Second</button>
+      <button data-tv-id="third">Third</button>
+    `);
+    await driver.getPage().locator('[data-tv-id="second"]').focus();
+    expect(await focusedId(driver)).toBe("second");
+
+    const forward = await driver.press("TAB");
+    expect(forward).toMatchObject({ key: "TAB", outcome: "applied" });
+    expect(await focusedId(driver)).toBe("third");
+
+    const backward = await driver.press("SHIFT_TAB");
+    expect(backward).toMatchObject({ key: "SHIFT_TAB", outcome: "applied" });
+    expect(await focusedId(driver)).toBe("second");
+
+    await driver.press("SHIFT_TAB");
+    expect(await focusedId(driver)).toBe("first");
+  } finally {
+    await driver.close();
+  }
+});
+
+test("an input delivered to an unsettled page is INCONCLUSIVE, never applied", async ({ baseURL }) => {
+  const driver = new PlaywrightWebDriver({
+    settle: { timeoutMs: 180, quietWindowMs: 20, noResponseGraceMs: 20 },
+  });
+  await driver.launch({ id: "unsettled-input-replay", launchUri: requireBaseURL(baseURL) });
+  try {
+    await driver.getPage().setContent(`
+      <main aria-busy="true">
+        <button data-tv-id="first">First</button>
+        <button data-tv-id="second">Second</button>
+      </main>
+    `);
+    await driver.getPage().locator('[data-tv-id="first"]').focus();
+    const result = await driver.press("TAB");
+    expect(result).toMatchObject({
+      key: "TAB", outcome: "inconclusive",
+      message: "Input was delivered, but the page did not reach the configured stability threshold.",
+    });
+    expect(await focusedId(driver)).toBe("second");
+  } finally {
+    await driver.close();
+  }
 });
 
 test("reload and relaunch preserve the original tab and sessionStorage; clear-data is explicit", async ({ baseURL }) => {
@@ -482,6 +622,50 @@ test("a loaded but unsettled reset is incomplete, not a verified root", async ({
   }
 });
 
+for (const strategy of ["reload", "relaunch"] as const) {
+  test(`${strategy} refuses an out-of-scope redirect even when the new document settles`, async ({ baseURL }) => {
+    const url = requireBaseURL(baseURL);
+    const driver = new PlaywrightWebDriver();
+    await driver.launch({ id: "reset-redirect", launchUri: `${url}/` });
+    try {
+      const page = driver.getPage();
+      // Both URLs are local. Intercept the entire redirect chain so this test
+      // never contacts a separate service.
+      const redirected = new URL(url);
+      redirected.hostname = "localhost";
+      redirected.pathname = "/unexpected-reset";
+      await page.route("**/*", async (route) => {
+        if (!route.request().isNavigationRequest()) return route.abort();
+        if (route.request().url() === redirected.href) {
+          await route.fulfill({ status: 200, contentType: "text/html", body: "<button autofocus>Wrong root</button>" });
+        } else {
+          await route.fulfill({ status: 302, headers: { location: redirected.href } });
+        }
+      });
+      await expect(driver.reset(strategy)).rejects.toThrow(/driver state is unverified/u);
+      expect(page.url()).toBe(redirected.href);
+      await expect(driver.press("SELECT")).rejects.toThrow(/unusable/u);
+    } finally { await driver.close(); }
+  });
+}
+
+test("reload refuses a same-origin route change instead of certifying the new root", async ({ baseURL }) => {
+  const url = requireBaseURL(baseURL);
+  const driver = new PlaywrightWebDriver();
+  await driver.launch({ id: "reload-route-drift", launchUri: `${url}/` });
+  try {
+    const page = driver.getPage();
+    await page.route("**/*", async (route) => {
+      if (route.request().isNavigationRequest()) {
+        await route.fulfill({ status: 200, contentType: "text/html", body: "<script>history.replaceState({}, '', '/different-root')</script><button autofocus>Wrong root</button>" });
+      } else await route.abort();
+    });
+    await expect(driver.reset("reload")).rejects.toThrow(/driver state is unverified/u);
+    expect(page.url()).toBe(`${url}/different-root`);
+    await expect(driver.snapshot()).rejects.toThrow(/unusable/u);
+  } finally { await driver.close(); }
+});
+
 test("cancelling an active reset retires its original page without opening a replacement", async ({ baseURL }) => {
   const driver = new PlaywrightWebDriver();
   await driver.launch({ id: "reset-cancel", launchUri: `${requireBaseURL(baseURL)}/` });
@@ -566,6 +750,10 @@ test("captures console errors, page errors, sanitised network outcomes, timing, 
       muted: true,
       paused: true,
       source: null,
+      currentTimeSeconds: 0,
+      durationSeconds: null,
+      volume: 1,
+      playbackRate: 1,
     }));
 
     const hostileNode = flattenUiTree(availableValue(snapshot.uiTree)).find(
@@ -577,6 +765,34 @@ test("captures console errors, page errors, sanitised network outcomes, timing, 
     expect(await driver.getPage().evaluate(
       () => Reflect.get(window, "__tvdoctorInjected"),
     )).toBeUndefined();
+  } finally {
+    await driver.close();
+  }
+});
+
+test("retains bounded logs while tracking evictions and reset losses until the next launch", async ({ baseURL }) => {
+  const driver = new PlaywrightWebDriver({ maxLogEntries: 3 });
+  const app = { id: "bounded-console-log-loss", launchUri: requireBaseURL(baseURL) };
+  try {
+    await driver.launch(app);
+    await expect.poll(async () => (await driver.getLogs()).some((entry) => entry.level === "error")).toBe(true);
+
+    await driver.getPage().evaluate(() => {
+      for (let index = 0; index < 6; index += 1) console.info(`log overflow ${index}`);
+    });
+    await expect.poll(async () => (await driver.getLogSnapshot()).droppedEntries).toBeGreaterThanOrEqual(4);
+    const overflow = await driver.getLogSnapshot();
+    expect(overflow.logs).toHaveLength(3);
+    expect(overflow.logs.every((entry) => entry.level === "info")).toBe(true);
+    expect(overflow.logs.every((entry) => entry.message.startsWith("log overflow"))).toBe(true);
+    expect(await driver.getLogs()).toEqual(overflow.logs);
+
+    await driver.reset("reload");
+    const afterReset = await driver.getLogSnapshot();
+    expect(afterReset.droppedEntries).toBeGreaterThanOrEqual(overflow.droppedEntries + 3);
+
+    await driver.launch(app);
+    expect((await driver.getLogSnapshot()).droppedEntries).toBe(0);
   } finally {
     await driver.close();
   }
@@ -670,6 +886,47 @@ test("observes same-origin iframe boundaries and nested remote focus", async ({ 
     const frame = tree.find((node) => node.tagName === "iframe");
     expect(frame?.attributes["data-tv-frame"]).toBe("same-origin");
     expect(tree.some((node) => node.stableId === "child-second")).toBe(true);
+  } finally {
+    await driver.close();
+  }
+});
+
+test("preserves shadow-first traversal and the captured-node limit", async ({ baseURL }) => {
+  const driver = new PlaywrightWebDriver();
+  await driver.launch({ id: "shadow-ordered", launchUri: requireBaseURL(baseURL) });
+  try {
+    await driver.getPage().evaluate(() => {
+      document.body.replaceChildren();
+      const host = document.createElement("div");
+      host.setAttribute("data-tv-id", "host");
+      const shadow = host.attachShadow({ mode: "open" });
+      for (const id of ["shadow-first", "shadow-second"]) {
+        const button = document.createElement("button");
+        button.setAttribute("data-tv-id", id);
+        button.textContent = id;
+        shadow.append(button);
+      }
+      for (const id of ["light-first", "light-second"]) {
+        const button = document.createElement("button");
+        button.setAttribute("data-tv-id", id);
+        button.textContent = id;
+        host.append(button);
+      }
+      const trailing = document.createElement("button");
+      trailing.setAttribute("data-tv-id", "trailing");
+      document.body.append(host, trailing);
+    });
+    const full = await capturePageObservation(driver.getPage(), 750);
+    expect(flattenUiTree(full.uiTree).map((node) => node.stableId).filter(Boolean)).toEqual([
+      "host", "shadow-first", "shadow-second", "light-first", "light-second", "trailing",
+    ]);
+    expect(full.uiTreeMetadata.truncated).toBe(false);
+
+    const capped = await capturePageObservation(driver.getPage(), 4);
+    expect(flattenUiTree(capped.uiTree).map((node) => node.stableId).filter(Boolean)).toEqual([
+      "host", "shadow-first", "shadow-second",
+    ]);
+    expect(capped.uiTreeMetadata.truncationReasons).toContain("captured-nodes");
   } finally {
     await driver.close();
   }

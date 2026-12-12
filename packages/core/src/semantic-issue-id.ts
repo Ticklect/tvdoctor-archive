@@ -1,3 +1,5 @@
+import { hash32 } from "./hash32.js";
+
 /** JSON-compatible scalar accepted by the stable semantic identity builder. */
 export type SemanticIdentityScalar = boolean | null | number | string;
 
@@ -26,15 +28,6 @@ const HASH_SEEDS: readonly number[] = [
   0x85ebca6b,
   0xc2b2ae35,
 ];
-
-function semanticHash32(value: string, seed: number): string {
-  let hash = seed >>> 0;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
-}
 
 function serialiseIdentityValue(
   value: SemanticIdentityValue,
@@ -134,7 +127,7 @@ function assertCanonicalIdentity(canonicalIdentity: string): void {
 }
 
 /**
- * Creates a deterministic TVDoctor issue ID from a canonical semantic identity.
+ * Creates a deterministic UIProof issue ID from a canonical semantic identity.
  *
  * The uppercase domain is the visible issue namespace and separates otherwise
  * identical identities (for example `NAV` and `STREAM`). The 128-bit uppercase
@@ -151,7 +144,7 @@ export function createSemanticIssueId(
   }
   assertCanonicalIdentity(canonicalIdentity);
   const digest = HASH_SEEDS
-    .map((seed) => semanticHash32(canonicalIdentity, seed))
+    .map((seed) => hash32(canonicalIdentity, seed))
     .join("")
     .toUpperCase();
   return `TVDOCTOR-${domain}-${digest}`;

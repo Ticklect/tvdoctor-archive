@@ -6,6 +6,7 @@ import type { CliContext } from "./cli.js";
 import type { BootHealthConfig } from "./boot-health.js";
 import { runBootHealthCapture, runBootHealthVerify } from "./boot-health.js";
 import { runBootHealthAccept } from "./boot-health-accept.js";
+import { BOOT_HEALTH_HELP } from "./cli-help.js";
 
 const SHA = /^[0-9a-f]{64}$/u;
 const REASON = /^[a-z][a-z0-9-]{0,159}$/u;
@@ -16,31 +17,8 @@ const MAX_CONFIG_BYTES = 4_096;
 const MAX_PUBLIC_BYTES = 32 * 1024;
 const CAVEAT = "Only one explicitly authorised HTTP 200 document is checked. An original blank MAIN is negative evidence, not proof that an application is defective. Standalone verification checks independently authored visible main content but does NOT establish regression safety. Only acceptance can report PAGE_CONTENT_RESTORED after positive fresh browser checks both before and after separately verified, non-interactive QA. REVIEW and unvisited states remain unresolved. A GET may still cause side effects; use only disposable development/test targets.";
 
-export const BOOT_HEALTH_HELP = `Usage:
-  tvdoctor boot-health capture --config BOOT.json --authorized --output NEW_DIR [--json]
-  tvdoctor boot-health verify --config BOOT.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIR [--json]
-  tvdoctor boot-health accept --config BOOT.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIR [--json]
+export { BOOT_HEALTH_HELP };
 
-BOOT.json must be a small, private, independently authored JSON object:
-  {"schemaVersion":"tvdoctor.boot-health-config/v1",
-   "baseUrl":"http://127.0.0.1:3000/","path":"/dashboard",
-   "heading":"Dashboard","expectedMainTextSha256":"64_lowercase_hex_digits"}
-
-Capture requires one exact, unredirected HTTP 200 HTML GET and independently
-observed persistently blank visible MAIN after bounded hydration checks.
-The original witness SHA-256 and original.json must be kept unchanged.
-An uncaught startup exception alone is not proof that the UI crashed.
-Verify separately checks a unique visible heading and the SHA-256 of complete,
-independently authored healthy MAIN text in a fresh browser. Its standalone
-positive PAGE_CONTENT_RESTORED result does not check for new regressions.
-Accept independently verifies repaired content, performs a fresh non-interactive
-public QA scan, then rechecks the repaired content AFTER QA. Only complete
-evidence permits PAGE_CONTENT_RESTORED. Never infer repair from HTTP 200,
-the absence of a console exception, or a missing REVIEW finding.
-Do not submit credentials, sensitive content or production mutation routes.
-Exit: 0 standalone healthy verification or complete independent acceptance;
-      1 negative original captured or original failure reproduced/new VERIFIED;
-      2 invalid usage/config; 3 inconclusive; 4 unexpected execution error.`;
 
 type Action = "capture" | "verify" | "accept";
 interface ParsedArgs {

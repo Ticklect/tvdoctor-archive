@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Northstar search keyboard fixture</title>
+    <style>
+      :root { color-scheme: dark; font-family: Arial, sans-serif; background: #111; color: #fff; }
+      body { margin: 0; padding: 48px; }
+      button, input { font: inherit; min-height: 48px; padding: 10px 16px; }
+      button:focus-visible, input:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+      [hidden] { display: none !important; }
+      main { max-width: 900px; margin: 0 auto; }
+      nav, .controls, .keyboard, .results { display: flex; gap: 12px; margin: 24px 0; }
+      .keyboard { padding: 20px; border: 1px solid #555; width: max-content; }
+      .results { min-height: 72px; }
+      #details { margin-top: 32px; padding: 24px; border: 1px solid #555; }
+    </style>
+  </head>
+  <body>
+    <main id="home-screen">
+      <h1>Northstar</h1>
+      <nav aria-label="Primary navigation">
+        <button id="home-nav" data-tv-id="home-nav" type="button">Home</button>
+        <button id="search-nav" data-tv-id="search-nav" type="button">Search</button>
+      </nav>
+    </main>
+
+    <main id="search-screen" hidden>
+      <h1>Search</h1>
+      <section class="controls" aria-label="Search form">
+        <input id="search-input" data-tv-id="search-input" aria-label="Search query" readonly value="">
+        <output id="search-query-value" data-tv-id="search-query-value" aria-label="Entered search query"></output>
+        <button id="search-submit" data-tv-id="search-submit" type="button">Search</button>
+      </section>
+      <section class="keyboard" role="region" aria-label="On-screen search keyboard">
+        <button id="search-key-n" data-tv-id="search-key-n" type="button">N</button>
+        <button id="search-key-o" data-tv-id="search-key-o" type="button">O</button>
+        <button id="search-key-v" data-tv-id="search-key-v" type="button">V</button>
+        <button id="search-key-a" data-tv-id="search-key-a" type="button">A</button>
+      </section>
+      <section id="search-results" class="results" role="region" aria-label="Search results" hidden>
+        <button id="search-result-1" data-tv-id="search-result-1" type="button">Nova</button>
+      </section>
+    </main>
+
+    <main id="details-screen" hidden>
+      <section id="details" role="region" aria-label="Details">
+        <h1 id="details-heading">Nova details</h1>
+        <button id="details-play" data-tv-id="details-play" type="button">Play</button>
+      </section>
+    </main>
+
+    <script>
+      (() => {
+        const home = document.getElementById('home-screen');
+        const search = document.getElementById('search-screen');
+        const details = document.getElementById('details-screen');
+        const input = document.getElementById('search-input');
+        const queryValue = document.getElementById('search-query-value');
+        const results = document.getElementById('search-results');
+        const focus = (id) => document.getElementById(id)?.focus();
+        const keys = ['search-key-n', 'search-key-o', 'search-key-v', 'search-key-a'];
+        const letter = new Map(keys.map((id) => [id, id.at(-1).toUpperCase()]));
+        const edges = {
+          'home-nav': { ArrowDown: 'search-nav' },
+          'search-nav': { ArrowUp: 'home-nav' },
+          'search-input': { ArrowDown: keys[0] },
+          'search-key-n': { ArrowUp: 'search-input', ArrowRight: keys[1], ArrowDown: 'search-result-1' },
+          'search-key-o': { ArrowLeft: keys[0], ArrowRight: keys[2], ArrowDown: 'search-result-1' },
+          'search-key-v': { ArrowLeft: keys[1], ArrowRight: keys[3], ArrowDown: 'search-result-1' },
+          'search-key-a': { ArrowLeft: keys[2], ArrowDown: 'search-result-1' },
+          'search-result-1': { ArrowUp: keys[3] },
+        };
+
+        document.addEventListener('keydown', (event) => {
+          const active = document.activeElement?.id ?? '';
+          if (event.key === 'Escape' && !details.hidden) {
+            event.preventDefault();
+            details.hidden = true;
+            search.hidden = false;
+            results.hidden = false;
+            focus('search-result-1');
+            return;
+          }
+          if (event.key === 'Enter' && active === 'search-nav') {
+            event.preventDefault();
+            home.hidden = true;
+            search.hidden = false;
+            focus('search-input');
+            return;
+          }
+          if (event.key === 'Enter' && letter.has(active)) {
+            event.preventDefault();
+            input.value += letter.get(active);
+            queryValue.textContent = input.value;
+            results.hidden = input.value.length === 0;
+            return;
+          }
+          if (event.key === 'Enter' && active === 'search-result-1') {
+            event.preventDefault();
+            search.hidden = true;
+            details.hidden = false;
+            focus('details-play');
+            return;
+          }
+          const next = edges[active]?.[event.key];
+          if (next !== undefined && !document.getElementById(next)?.closest('[hidden]')) {
+            event.preventDefault();
+            focus(next);
+          }
+        });
+
+        focus('home-nav');
+      })();
+    </script>
+  </body>
+</html>

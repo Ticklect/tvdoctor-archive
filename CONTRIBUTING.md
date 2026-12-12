@@ -1,6 +1,6 @@
-# Contributing to TVDoctor
+# Contributing to UIProof
 
-TVDoctor gives coding agents local MCP tools to scan running apps, inspect
+UIProof gives coding agents local MCP tools to scan running apps, inspect
 evidence, and independently verify supported fixes after a code change.
 Keep changes scoped and backed by reproducible evidence.
 
@@ -21,6 +21,7 @@ The declared environment is Node.js 24 and npm 11.
 
 ```sh
 npm ci
+npm ci --prefix fixtures/framework-market
 npx playwright install chromium
 npm run check
 ```

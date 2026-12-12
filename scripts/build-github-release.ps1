@@ -36,9 +36,9 @@ $outputRoot = if ([IO.Path]::IsPathRooted($OutputDirectory)) {
   Join-Path $repoRoot $OutputDirectory
 }
 $artifactSuffix = if ($Rehearsal) { "-rehearsal" } else { "" }
-$stage = Join-Path $outputRoot "TVDoctor-v$Version-windows$artifactSuffix"
+$stage = Join-Path $outputRoot "UIProof-v$Version-windows$artifactSuffix"
 $payload = Join-Path $stage "packages"
-$zipPath = Join-Path $outputRoot "TVDoctor-v$Version-windows$artifactSuffix.zip"
+$zipPath = Join-Path $outputRoot "UIProof-v$Version-windows$artifactSuffix.zip"
 $zipHashPath = "$zipPath.sha256"
 
 Push-Location $repoRoot
@@ -66,7 +66,7 @@ try {
   }
 
   npm run build
-  if ($LASTEXITCODE -ne 0) { throw "TVDoctor build failed." }
+  if ($LASTEXITCODE -ne 0) { throw "UIProof build failed." }
 
   Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
@@ -119,7 +119,7 @@ try {
     name = "tvdoctor-github-release"
     version = $Version
     private = $true
-    description = "Local dependency manifest for the TVDoctor $Version GitHub Release installer."
+    description = "Local dependency manifest for the UIProof $Version GitHub Release installer."
     dependencies = $dependencies
   }
   $installerManifest | ConvertTo-Json -Depth 4 |
@@ -133,7 +133,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination $stage
 
   @(
-    "TVDoctor version: $Version",
+    "UIProof version: $Version",
     "Git commit: $sha",
     "Build mode: $(if ($Rehearsal) { 'REHEARSAL ONLY - DO NOT PUBLISH' } else { 'Release candidate' })",
     "Working tree changes during build: $($dirtyStatus.Count)",

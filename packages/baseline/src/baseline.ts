@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import {
+  COVERAGE_BUDGETS,
   isCapability,
+  isRemoteKey,
   parseTVDoctorReportV1,
-  REMOTE_KEYS,
+  sanitiseUntrustedText as sanitiseProtocolText,
   type Capability,
   type IssueConfidence,
   type IssueSeverity,
@@ -12,9 +15,12 @@ import {
   BASELINE_SCHEMA_VERSION_V1,
   COMPARISON_SCHEMA_VERSION_V1,
   type BaselineComparisonChanges,
+  type BaselineComparisonContext,
   type BaselineFocusObservation,
   type BaselineIssueObservation,
   type IssueMetadataChange,
+  type FocusMetadataChange,
+  type ScreenMetadataChange,
   type BaselineLatencyObservation,
   type BaselineObservationInventory,
   type BaselineScreenObservation,
@@ -31,10 +37,10 @@ import {
 const IDENTIFIER_LIMIT = 512;
 const TEXT_LIMIT = 4_000;
 const MAX_ITEMS = 20_000;
-const REMOTE_KEY_SET: ReadonlySet<string> = new Set(REMOTE_KEYS);
 const SEVERITIES: ReadonlySet<string> = new Set(["critical", "high", "medium", "low", "info"]);
 const CONFIDENCES: ReadonlySet<string> = new Set(["deterministic", "heuristic", "inference", "unobservable"]);
-const BIDI_FORMAT_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+const BUDGET_EXHAUSTION: ReadonlySet<string> = new Set(COVERAGE_BUDGETS);
+const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -73,45 +79,9 @@ function text(value: unknown, path: string, maximum = TEXT_LIMIT): string {
 }
 
 export function sanitiseUntrustedText(value: string, maximum = TEXT_LIMIT): string {
-  const withoutTerminalSequences = value
-    // These patterns intentionally name terminal control bytes so hostile
-    // labels cannot alter CI output or a rendered baseline diff.
-    // eslint-disable-next-line no-control-regex
-    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/gu, "")
-    // eslint-disable-next-line no-control-regex
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "");
-  const printable = Array.from(withoutTerminalSequences)
-    .filter((character) => {
-      const code = character.codePointAt(0) ?? 0;
-      return code === 9 || code === 10 || (code >= 32 && code !== 127 && !(code >= 128 && code <= 159));
-    })
-    .join("")
-    .replace(BIDI_FORMAT_CONTROLS, "")
-    .replace(/[A-Za-z][A-Za-z0-9+.-]{1,31}:\/\/[^\s<>"']+/gu, (match) => {
-      const trailing = match.match(/[),.;!?\]}]+$/u)?.[0] ?? "";
-      const candidate = trailing.length === 0 ? match : match.slice(0, -trailing.length);
-      try {
-        const url = new URL(candidate);
-        url.username = "";
-        url.password = "";
-        url.search = "";
-        url.hash = "";
-        return `${url.toString()}${trailing}`;
-      } catch {
-        return match;
-      }
-    })
-    .replace(
-      /\b(authorization|proxy-authorization|cookie|set-cookie)(\s*:\s*)[^\n]*/giu,
-      (_match, header: string, separator: string) => `${header}${separator}[REDACTED]`,
-    )
-    .replace(/\bBearer\s+[^\s,;]+/giu, "Bearer [REDACTED]")
-    .replace(/\bBasic\s+[A-Za-z0-9+/_=.:-]+/giu, "Basic [REDACTED]")
-    .replace(
-      /(["']?)([A-Za-z0-9_-]*(?:(?:api|access|refresh|auth)[-_ ]?(?:key|token)|access[-_ ]?key[-_ ]?id|secret[-_ ]?access[-_ ]?key|authorization|cookie|credentials?|database[-_ ]?url|github[-_ ]?pat|gitlab[-_ ]?pat|pat|password|passwd|private[-_ ]?key|secret|session(?:[-_ ]?(?:id|key|token))?|token)[A-Za-z0-9_-]*)\1(\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/giu,
-      (_match, quote: string, key: string, separator: string) => `${quote}${key}${quote}${separator}${quote}[REDACTED]${quote}`,
-    );
-  return Array.from(printable).slice(0, maximum).join("").trim();
+  // Historical baseline semantics: terminated-sequence regex removal, raw
+  // slice bound, and trimming (shared pipeline lives in @tvdoctor/protocol).
+  return sanitiseProtocolText(value, { maximumLength: maximum, trim: true, terminalSequences: "regex" });
 }
 
 function untrustedText(value: unknown, path: string, maximum = TEXT_LIMIT): string {
@@ -171,6 +141,73 @@ function canonicalJson(value: unknown): string {
   return `${JSON.stringify(canonicalise(value), null, 2)}\n`;
 }
 
+function comparisonDigest(kind: "location" | "environment", value: unknown): string {
+  return createHash("sha256").update(`tvdoctor.baseline.${kind}/v1\n`)
+    .update(JSON.stringify(canonicalise(value))).digest("hex");
+}
+
+function comparisonContext(report: TVDoctorReportV1): BaselineComparisonContext {
+  let location = report.target.location;
+  if (report.target.platform === "web") {
+    try { location = new URL(location).href; }
+    catch { /* Keep the exact recorded target if it is not a parseable web URL. */ }
+  }
+  return {
+    targetLocationSha256: comparisonDigest("location", location),
+    environmentSha256: comparisonDigest("environment", report.target.environment),
+    budget: {
+      ...report.coverage.budget,
+      exhausted: [...report.coverage.budget.exhausted].sort(compareText),
+    },
+    transitionsTested: report.coverage.transitionsTested,
+    actionsSent: report.coverage.actionsSent,
+  };
+}
+
+function parseComparisonContext(value: unknown): BaselineComparisonContext {
+  const context = exact(value, "$baseline.comparisonContext", [
+    "targetLocationSha256", "environmentSha256", "budget", "transitionsTested", "actionsSent",
+  ]);
+  const budget = exact(context["budget"], "$baseline.comparisonContext.budget", [
+    "maxActions", "maxStates", "maxDepth", "maxDurationMs", "maxRepetitiveItems", "exhausted",
+  ]);
+  const boundedCount = (value: unknown, label: string): number => {
+    if (!Number.isSafeInteger(value) || typeof value !== "number" || value < 0) {
+      throw new TypeError(`${label} must be a non-negative safe integer.`);
+    }
+    return value;
+  };
+  const budgetCount = (key: "maxActions" | "maxStates" | "maxDepth" | "maxDurationMs" | "maxRepetitiveItems") => (
+    budget[key] === null ? null : boundedCount(budget[key], `$baseline.comparisonContext.budget.${key}`)
+  );
+  const exhausted = array(budget["exhausted"], "$baseline.comparisonContext.budget.exhausted")
+    .map((item) => text(item, "$baseline.comparisonContext.budget.exhausted", 32));
+  if (exhausted.some((item) => !BUDGET_EXHAUSTION.has(item))) {
+    throw new TypeError("$baseline.comparisonContext.budget.exhausted contains an invalid budget.");
+  }
+  uniqueBy(exhausted, (item) => item, "$baseline.comparisonContext.budget.exhausted");
+  const locationDigest = context["targetLocationSha256"];
+  const environmentDigest = context["environmentSha256"];
+  if (typeof locationDigest !== "string" || !HEX_SHA256.test(locationDigest)
+    || typeof environmentDigest !== "string" || !HEX_SHA256.test(environmentDigest)) {
+    throw new TypeError("$baseline.comparisonContext requires SHA-256 digests.");
+  }
+  return {
+    targetLocationSha256: locationDigest,
+    environmentSha256: environmentDigest,
+    budget: {
+      maxActions: budgetCount("maxActions"),
+      maxStates: budgetCount("maxStates"),
+      maxDepth: budgetCount("maxDepth"),
+      maxDurationMs: budgetCount("maxDurationMs"),
+      maxRepetitiveItems: budgetCount("maxRepetitiveItems"),
+      exhausted: [...exhausted].sort(compareText) as BaselineComparisonContext["budget"]["exhausted"],
+    },
+    transitionsTested: boundedCount(context["transitionsTested"], "$baseline.comparisonContext.transitionsTested"),
+    actionsSent: boundedCount(context["actionsSent"], "$baseline.comparisonContext.actionsSent"),
+  };
+}
+
 function parseScreen(value: unknown, path: string): BaselineScreenObservation {
   const item = exact(value, path, ["key", "label"]);
   return {
@@ -199,7 +236,7 @@ function parseTransition(value: unknown, path: string): BaselineTransitionObserv
     "toFocusKey",
   ]);
   const action = text(item["action"], `${path}.action`, 16);
-  if (!REMOTE_KEY_SET.has(action)) throw new TypeError(`${path}.action is not a remote key.`);
+  if (!isRemoteKey(action)) throw new TypeError(`${path}.action is not a remote key.`);
   return {
     key: untrustedText(item["key"], `${path}.key`, IDENTIFIER_LIMIT),
     fromScreenKey: untrustedText(item["fromScreenKey"], `${path}.fromScreenKey`, IDENTIFIER_LIMIT),
@@ -296,6 +333,8 @@ function parseDate(value: unknown, path: string): string {
 }
 
 export function parseBaseline(value: unknown): TVDoctorBaselineV1 {
+  const raw = record(value, "$baseline");
+  const hasComparisonContext = Object.hasOwn(raw, "comparisonContext");
   const root = exact(value, "$baseline", [
     "schemaVersion",
     "createdAt",
@@ -303,6 +342,7 @@ export function parseBaseline(value: unknown): TVDoctorBaselineV1 {
     "targetId",
     "platform",
     "source",
+    ...(hasComparisonContext ? ["comparisonContext"] : []),
     "observability",
     "issues",
     "inventory",
@@ -346,6 +386,11 @@ export function parseBaseline(value: unknown): TVDoctorBaselineV1 {
   if (inventory.screens.length === 0 || inventory.focusTargets.length === 0) {
     throw new TypeError("$baseline.inventory requires observed screens and focus targets.");
   }
+  const context = hasComparisonContext ? parseComparisonContext(root["comparisonContext"]) : null;
+  if (context !== null && (context.budget.exhausted.length !== 0
+    || context.transitionsTested < inventory.transitions.length)) {
+    throw new TypeError("$baseline.comparisonContext lacks complete navigation coverage evidence.");
+  }
   return {
     schemaVersion: BASELINE_SCHEMA_VERSION_V1,
     createdAt: parseDate(root["createdAt"], "$baseline.createdAt"),
@@ -357,6 +402,7 @@ export function parseBaseline(value: unknown): TVDoctorBaselineV1 {
       runId: untrustedText(source["runId"], "$baseline.source.runId", IDENTIFIER_LIMIT),
       runMode: source["runMode"],
     },
+    ...(context === null ? {} : { comparisonContext: context }),
     observability: {
       capabilities: [...capabilities].sort(compareText).filter(isCapability) as Capability[],
       completedPacks: [...completedPacks].sort(compareText),
@@ -401,6 +447,9 @@ function validateCompleteSource(report: TVDoctorReportV1, inventory: BaselineObs
     || report.coverage.focusStatesDiscovered !== inventory.focusTargets.length) {
     throw new TypeError("A semantic navigation baseline requires non-empty, report-consistent screen and focus evidence.");
   }
+  if (report.coverage.transitionsTested < inventory.transitions.length) {
+    throw new TypeError("A semantic navigation baseline requires report-consistent transition coverage evidence.");
+  }
 }
 
 export function createBaseline(
@@ -427,6 +476,7 @@ export function createBaseline(
       runId: report.run.id,
       runMode: report.run.mode,
     },
+    comparisonContext: comparisonContext(report),
     observability: {
       capabilities: [...report.coverage.capabilitiesObserved].sort(compareText),
       completedPacks: report.coverage.packs.map((pack) => pack.pack).sort(compareText),
@@ -450,6 +500,8 @@ function emptyChanges(): BaselineComparisonChanges {
     resolvedIssues: [],
     unchangedIssues: [],
     issueMetadataChanges: [],
+    screenMetadataChanges: [],
+    focusMetadataChanges: [],
     screensAdded: [],
     screensRemoved: [],
     focusAdded: [],
@@ -552,7 +604,7 @@ export function compareBaseline(
   if (baseline.tvdoctorVersion !== report.run.tvdoctorVersion) {
     blockers.push({
       code: "baseline-version-incompatible",
-      detail: "The TVDoctor engine version differs from the reviewed baseline; compare only after recreating the baseline with the current engine.",
+      detail: "The UIProof engine version differs from the reviewed baseline; compare only after recreating the baseline with the current engine.",
     });
   }
   if (baseline.source.runMode !== report.run.mode) {
@@ -560,6 +612,39 @@ export function compareBaseline(
       code: "baseline-mode-incompatible",
       detail: "The scan mode differs from the reviewed baseline; matching coverage conditions are required.",
     });
+  }
+  if (baseline.source.runId === report.run.id) {
+    blockers.push({
+      code: "baseline-run-reused",
+      detail: "The baseline and current report reuse a run ID, so independent comparison is not established.",
+    });
+  }
+  const currentContext = comparisonContext(report);
+  const originalContext = baseline.comparisonContext;
+  if (originalContext === undefined) {
+    blockers.push({
+      code: "baseline-comparison-context-missing",
+      detail: "The reviewed baseline predates scan-condition binding and must be recreated before comparison.",
+    });
+  } else {
+    if (originalContext.targetLocationSha256 !== currentContext.targetLocationSha256) {
+      blockers.push({
+        code: "baseline-target-location-differs",
+        detail: "The exact recorded target destination (including query and fragment) changed.",
+      });
+    }
+    if (originalContext.environmentSha256 !== currentContext.environmentSha256) {
+      blockers.push({
+        code: "baseline-environment-differs",
+        detail: "The recorded input, browser, journey or protected-content configuration differs.",
+      });
+    }
+    if (canonicalJson(originalContext.budget) !== canonicalJson(currentContext.budget)) {
+      blockers.push({
+        code: "baseline-budget-differs",
+        detail: "The original navigation and operation budgets differ from the current scan.",
+      });
+    }
   }
   if (report.run.status !== "completed" || report.coverage.budget.exhausted.length > 0) {
     blockers.push({
@@ -576,6 +661,15 @@ export function compareBaseline(
     || report.coverage.focusStatesDiscovered !== inventory.focusTargets.length) {
     blockers.push({ code: "navigation-coverage-incomplete",
       detail: "The current run lacks a completed navigation pack or report-consistent non-empty screen/focus evidence." });
+  }
+  if (report.coverage.transitionsTested < inventory.transitions.length
+    || (originalContext !== undefined
+      && (report.coverage.transitionsTested < originalContext.transitionsTested
+        || originalContext.actionsSent > 0 && report.coverage.actionsSent === 0))) {
+    blockers.push({
+      code: "navigation-coverage-proof-missing",
+      detail: "The current report lacks original transition coverage or records too few executed actions to prove comparable exploration.",
+    });
   }
   const capabilities = new Set(report.coverage.capabilitiesObserved);
   for (const capability of baseline.observability.capabilities) {
@@ -634,6 +728,26 @@ export function compareBaseline(
     inventory.focusTargets,
     (entry) => `${entry.screenKey}\u001f${entry.key}`,
   );
+  const currentScreenByKey = new Map(inventory.screens.map((item) => [item.key, item]));
+  const screenMetadataChanges: ScreenMetadataChange[] = [];
+  for (const before of baseline.inventory.screens) {
+    const after = currentScreenByKey.get(before.key);
+    if (after !== undefined && before.label !== after.label) {
+      screenMetadataChanges.push({ key: before.key, before, after });
+    }
+  }
+  const focusIdentity = (entry: BaselineFocusObservation) => `${entry.screenKey}\u001f${entry.key}`;
+  const currentFocusByKey = new Map(inventory.focusTargets.map((item) => [focusIdentity(item), item]));
+  const focusMetadataChanges: FocusMetadataChange[] = [];
+  for (const before of baseline.inventory.focusTargets) {
+    const after = currentFocusByKey.get(focusIdentity(before));
+    if (after !== undefined && (before.role !== after.role || before.name !== after.name)) {
+      focusMetadataChanges.push({
+        key: before.key, screenKey: before.screenKey, before, after,
+        roleChanged: before.role !== after.role, nameChanged: before.name !== after.name,
+      });
+    }
+  }
   const baselineTransitions = new Map(baseline.inventory.transitions.map((entry) => [entry.key, entry]));
   const currentTransitions = new Map(inventory.transitions.map((entry) => [entry.key, entry]));
   const transitionDifference = difference(baseline.inventory.transitions, inventory.transitions, (entry) => entry.key);
@@ -671,6 +785,8 @@ export function compareBaseline(
     resolvedIssues: [...issueDifference.removed].sort((left, right) => compareText(left.id, right.id)),
     unchangedIssues: [...unchangedIssues].sort((left, right) => compareText(left.id, right.id)),
     issueMetadataChanges: issueMetadataChanges.sort((left, right) => compareText(left.id, right.id)),
+    screenMetadataChanges: screenMetadataChanges.sort((left, right) => compareText(left.key, right.key)),
+    focusMetadataChanges: focusMetadataChanges.sort((left, right) => compareText(focusIdentity(left.before), focusIdentity(right.before))),
     screensAdded: [...screenDifference.added].sort((left, right) => compareText(left.key, right.key)),
     screensRemoved: [...screenDifference.removed].sort((left, right) => compareText(left.key, right.key)),
     focusAdded: [...focusDifference.added].sort((left, right) => compareText(left.key, right.key)),
@@ -682,6 +798,7 @@ export function compareBaseline(
   };
   const regressed = changes.newIssues.length > 0
     || changes.issueMetadataChanges.some((change) => change.severityEscalated || change.confidenceDowngraded)
+    || changes.focusMetadataChanges.some((change) => change.roleChanged)
     || changes.screensRemoved.length > 0
     || changes.focusRemoved.length > 0
     || changes.transitionsRemoved.length > 0
@@ -690,6 +807,8 @@ export function compareBaseline(
   const changed = changes.newIssues.length > 0
     || changes.resolvedIssues.length > 0
     || changes.issueMetadataChanges.length > 0
+    || changes.screenMetadataChanges.length > 0
+    || changes.focusMetadataChanges.length > 0
     || changes.screensAdded.length > 0
     || changes.screensRemoved.length > 0
     || changes.focusAdded.length > 0

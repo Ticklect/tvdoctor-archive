@@ -29,8 +29,8 @@ function paeth(left: number, up: number, upperLeft: number): number {
 interface DecodedPng {
   readonly width: number;
   readonly height: number;
-  readonly channels: 3 | 4;
-  readonly pixels: Uint8Array;
+  readonly luminanceGrid: readonly number[];
+  readonly visibleColour: boolean;
 }
 
 function decodePng(data: Uint8Array): DecodedPng {
@@ -114,7 +114,19 @@ function decodePng(data: Uint8Array): DecodedPng {
     throw new TypeError("Android screenshot PNG scanline length was inconsistent.");
   }
 
-  const pixels = new Uint8Array(stride * height);
+  // Unfilter each scanline in the inflate buffer itself. The old implementation
+  // allocated another full-size pixel buffer, although the caller only needs a
+  // 16×9 sample grid and a visible-colour flag. Keeping the filter byte in place
+  // lets the previous row remain addressable without shifting later rows.
+  const sampledXs = Array.from({ length: GRID_WIDTH }, (_, gridX) => (
+    Math.min(width - 1, Math.floor((gridX + 0.5) * width / GRID_WIDTH))
+  ));
+  const sampledYs = Array.from({ length: GRID_HEIGHT }, (_, gridY) => (
+    Math.min(height - 1, Math.floor((gridY + 0.5) * height / GRID_HEIGHT))
+  ));
+  const luminanceGrid: number[] = [];
+  let nextGridY = 0;
+  let visibleColour = false;
   let rawOffset = 0;
   for (let row = 0; row < height; row += 1) {
     const filter = raw[rawOffset];
@@ -122,13 +134,14 @@ function decodePng(data: Uint8Array): DecodedPng {
     if (filter === undefined || filter > 4) {
       throw new TypeError("Android screenshot PNG used an invalid row filter.");
     }
-    const rowOffset = row * stride;
+    const rowOffset = rawOffset;
+    const previousRowOffset = rowOffset - stride - 1;
     for (let column = 0; column < stride; column += 1) {
       const encoded = raw[rawOffset + column] ?? 0;
-      const left = column >= channels ? pixels[rowOffset + column - channels] ?? 0 : 0;
-      const up = row > 0 ? pixels[rowOffset + column - stride] ?? 0 : 0;
+      const left = column >= channels ? raw[rowOffset + column - channels] ?? 0 : 0;
+      const up = row > 0 ? raw[previousRowOffset + column] ?? 0 : 0;
       const upperLeft = row > 0 && column >= channels
-        ? pixels[rowOffset + column - stride - channels] ?? 0
+        ? raw[previousRowOffset + column - channels] ?? 0
         : 0;
       const predictor = filter === 0
         ? 0
@@ -139,48 +152,44 @@ function decodePng(data: Uint8Array): DecodedPng {
             : filter === 3
               ? Math.floor((left + up) / 2)
               : paeth(left, up, upperLeft);
-      pixels[rowOffset + column] = (encoded + predictor) & 0xff;
+      raw[rowOffset + column] = (encoded + predictor) & 0xff;
+    }
+    if (!visibleColour) {
+      for (let pixelOffset = 0; pixelOffset < stride; pixelOffset += channels) {
+        const alpha = channels === 4 ? raw[rowOffset + pixelOffset + 3] ?? 0 : 255;
+        if (alpha > 0 && ((raw[rowOffset + pixelOffset] ?? 0) > 0
+          || (raw[rowOffset + pixelOffset + 1] ?? 0) > 0
+          || (raw[rowOffset + pixelOffset + 2] ?? 0) > 0)) {
+          visibleColour = true;
+          break;
+        }
+      }
+    }
+    while (nextGridY < GRID_HEIGHT && sampledYs[nextGridY] === row) {
+      for (const x of sampledXs) {
+        const pixelOffset = rowOffset + x * channels;
+        const red = raw[pixelOffset] ?? 0;
+        const green = raw[pixelOffset + 1] ?? 0;
+        const blue = raw[pixelOffset + 2] ?? 0;
+        const alpha = channels === 4 ? raw[pixelOffset + 3] ?? 0 : 255;
+        luminanceGrid.push(Math.round((0.2126 * red + 0.7152 * green + 0.0722 * blue) * alpha / 255));
+      }
+      nextGridY += 1;
     }
     rawOffset += stride;
   }
-  return { width, height, channels, pixels };
-}
-
-function pixelLuminance(decoded: DecodedPng, x: number, y: number): number {
-  const offset = (y * decoded.width + x) * decoded.channels;
-  const red = decoded.pixels[offset] ?? 0;
-  const green = decoded.pixels[offset + 1] ?? 0;
-  const blue = decoded.pixels[offset + 2] ?? 0;
-  const alpha = decoded.channels === 4 ? decoded.pixels[offset + 3] ?? 0 : 255;
-  return Math.round((0.2126 * red + 0.7152 * green + 0.0722 * blue) * alpha / 255);
+  return { width, height, luminanceGrid, visibleColour };
 }
 
 export function fingerprintScreenshotPng(data: Uint8Array): AndroidScreenshotFingerprint {
   const decoded = decodePng(data);
-  const luminanceGrid: number[] = [];
-  for (let gridY = 0; gridY < GRID_HEIGHT; gridY += 1) {
-    const y = Math.min(decoded.height - 1, Math.floor((gridY + 0.5) * decoded.height / GRID_HEIGHT));
-    for (let gridX = 0; gridX < GRID_WIDTH; gridX += 1) {
-      const x = Math.min(decoded.width - 1, Math.floor((gridX + 0.5) * decoded.width / GRID_WIDTH));
-      luminanceGrid.push(pixelLuminance(decoded, x, y));
-    }
-  }
+  const luminanceGrid = decoded.luminanceGrid;
   const meanLuminance = luminanceGrid.reduce((total, value) => total + value, 0)
     / luminanceGrid.length;
   const luminanceVariance = luminanceGrid.reduce(
     (total, value) => total + (value - meanLuminance) ** 2,
     0,
   ) / luminanceGrid.length;
-  let visibleColour = false;
-  for (let offset = 0; offset < decoded.pixels.length; offset += decoded.channels) {
-    const alpha = decoded.channels === 4 ? decoded.pixels[offset + 3] ?? 0 : 255;
-    if (alpha > 0 && ((decoded.pixels[offset] ?? 0) > 0
-      || (decoded.pixels[offset + 1] ?? 0) > 0
-      || (decoded.pixels[offset + 2] ?? 0) > 0)) {
-      visibleColour = true;
-      break;
-    }
-  }
   return {
     sha256: createHash("sha256").update(data).digest("hex"),
     width: decoded.width,
@@ -188,6 +197,6 @@ export function fingerprintScreenshotPng(data: Uint8Array): AndroidScreenshotFin
     luminanceGrid,
     meanLuminance,
     luminanceVariance,
-    visuallyBlank: !visibleColour,
+    visuallyBlank: !decoded.visibleColour,
   };
 }

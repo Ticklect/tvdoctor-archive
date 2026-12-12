@@ -12,6 +12,7 @@ import {
 } from "./project-check.js";
 import type { ProjectAcceptResult } from "./project-accept.js";
 import type { ProjectVerifyResult } from "./project-verify.js";
+import { INDEPENDENTLY_VERIFIABLE_MODAL_RULES } from "./node-verify-workflow.js";
 
 const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const ROUTE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
@@ -22,11 +23,7 @@ const SHA256 = /^[a-f0-9]{64}$/u;
 const MAX_SUMMARY = 64 * 1024;
 const MAX_MANIFEST = 64 * 1024;
 const MAX_ISSUES = 100;
-const SUPPORTED = new Set([
-  "keyboard.modal-focus-escape",
-  "keyboard.modal-tab-focus-loss",
-  "keyboard.modal-open-focus-not-transferred",
-]);
+const SUPPORTED = INDEPENDENTLY_VERIFIABLE_MODAL_RULES;
 
 export interface PublicProjectCapture {
   readonly status: ProjectCheckResult["status"];

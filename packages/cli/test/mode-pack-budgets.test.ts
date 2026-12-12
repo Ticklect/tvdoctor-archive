@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { EXPLORATION_BUDGET_PROFILES } from "@tvdoctor/core";
 import type { PlaywrightWebDriver } from "@tvdoctor/driver-web";
+import type { StreamingPackOptions, StreamingPackResult } from "@tvdoctor/pack-streaming";
 import type { WebPackBudgets, WebPackOptions, WebPackResult } from "@tvdoctor/pack-web";
 import { describe, expect, it, vi } from "vitest";
 
@@ -11,6 +12,11 @@ import { WEB_BUDGETS, STREAMING_BUDGETS } from "../src/node-audit-contracts.js";
 import { runAudit } from "../src/node-audit-runner.js";
 
 const runWebPackMock = vi.hoisted(() => vi.fn());
+const runStreamingPackMock = vi.hoisted(() => vi.fn());
+vi.mock("@tvdoctor/pack-streaming", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tvdoctor/pack-streaming")>(),
+  runStreamingPack: runStreamingPackMock,
+}));
 vi.mock("@tvdoctor/pack-web", async (importOriginal) => ({
   ...await importOriginal<typeof import("@tvdoctor/pack-web")>(),
   runWebPack: runWebPackMock,
@@ -42,6 +48,7 @@ describe("pack mode resource envelopes", () => {
 
   it.each(MODES)("passes %s web budgets to the actual CLI audit runner and reports them", async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), "tvdoctor-web-mode-budgets-"));
+    const cancellation = new AbortController();
     const launch = vi.fn(async () => undefined);
     const close = vi.fn(async () => undefined);
     runWebPackMock.mockReset();
@@ -78,6 +85,7 @@ describe("pack mode resource envelopes", () => {
         mode,
         outputPath: join(directory, "audit"),
         searchQuery: "N",
+        signal: cancellation.signal,
       }, () => ({
         launch,
         capabilities: async () => new Set(["remote-input", "ui-tree"]),
@@ -89,12 +97,65 @@ describe("pack mode resource envelopes", () => {
       const options = runWebPackMock.mock.calls[0]?.[1] as WebPackOptions | undefined;
       expect(options?.stages).toEqual(["search"]);
       expect(options?.budgets).toEqual(WEB_BUDGETS[mode]);
+      expect(options?.signal).toBe(cancellation.signal);
       const report = JSON.parse(await readFile(join(directory, "audit", "report.json"), "utf8")) as {
         coverage: { budget: { maxDurationMs: number }; packs: readonly { pack: string; status: string }[] };
       };
       expect(report.coverage.budget.maxDurationMs).toBe(WEB_BUDGETS[mode].maxDurationMs);
       expect(report.coverage.packs).toEqual([{ pack: "search", status: "completed" }]);
       expect(launch).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("quarantines a browser after a timed-out streaming operation instead of starting the next pack", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "tvdoctor-streaming-timeout-"));
+    const launch = vi.fn(async () => undefined);
+    const close = vi.fn(async () => undefined);
+    const cancellation = new AbortController();
+    runWebPackMock.mockReset();
+    runStreamingPackMock.mockReset();
+    runStreamingPackMock.mockImplementation(async (_driver: unknown, options: StreamingPackOptions): Promise<StreamingPackResult> => ({
+      status: "error",
+      termination: { reason: "max-duration", complete: false, detail: "Prepared restoration timed out." },
+      budgets: options.budgets as StreamingPackResult["budgets"],
+      stages: [],
+      issues: [],
+      appearanceControls: [],
+      volumeControl: null,
+      replays: [],
+      pointerProbes: [],
+      journeySequence: [],
+      statistics: {
+        physicalActions: 0, discoveryActions: 0, probeActions: 0, replayActions: 0,
+        resets: 0, snapshots: 0, uniqueStates: 0, pointerProbes: 0, elapsedMs: 0,
+      },
+    }));
+    try {
+      const result = await runAudit({
+        target: "https://example.test/app",
+        packs: ["streaming", "search"],
+        mode: "quick",
+        searchQuery: "N",
+        outputPath: join(directory, "audit"),
+        signal: cancellation.signal,
+      }, () => ({
+        launch,
+        capabilities: async () => new Set(["remote-input", "ui-tree"]),
+        close,
+      } as unknown as PlaywrightWebDriver));
+      const options = runStreamingPackMock.mock.calls[0]?.[1] as StreamingPackOptions | undefined;
+      expect(options?.signal).toBe(cancellation.signal);
+      expect(runStreamingPackMock).toHaveBeenCalledOnce();
+      expect(runWebPackMock).not.toHaveBeenCalled();
+      expect(result.status).toBe("partial");
+      const report = JSON.parse(await readFile(join(directory, "audit", "report.json"), "utf8")) as {
+        run: { status: string }; coverage: { packs: readonly { pack: string; status: string }[] };
+      };
+      expect(report.run.status).toBe("partial");
+      expect(report.coverage.packs).toContainEqual({ pack: "search", status: "partial" });
       expect(close).toHaveBeenCalledOnce();
     } finally {
       await rm(directory, { recursive: true, force: true });

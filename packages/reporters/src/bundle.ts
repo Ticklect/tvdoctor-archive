@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import type { TVDoctorReportV1 } from "@tvdoctor/protocol";
 import { assertPortableRelativePath, type ArtifactStore } from "./artifact-store.js";
-import { renderAiCoderReport } from "./render-ai.js";
-import { renderCiSummary, renderJunitReport, type CiFailureThreshold } from "./render-ci.js";
-import { renderReportHtml, type ReportHtmlSidecarLink } from "./render-html.js";
-import { renderReportMarkdown } from "./render-markdown.js";
-import { renderReportJson, sanitiseReportForOutput } from "./report-builder.js";
+import { renderAiCoderReportFromSanitised } from "./render-ai.js";
+import { renderCiSummaryFromSanitised, renderJunitReportFromSanitised, type CiFailureThreshold } from "./render-ci.js";
+import { renderReportHtmlFromSanitised, type ReportHtmlSidecarLink } from "./render-html.js";
+import { renderReportMarkdownFromSanitised } from "./render-markdown.js";
+import { renderReportJsonFromSanitised, sanitiseReportForOutput } from "./report-builder.js";
 
 export interface ReportBundleOutput {
   readonly absolutePath: string;
@@ -37,6 +37,20 @@ interface PendingBundleFile {
   readonly content: string;
 }
 
+/** Keep file hashing bounded while reporting the earliest invalid artifact. */
+async function verifyArtifactsInOrder(store: ArtifactStore, artifacts: TVDoctorReportV1["artifacts"]): Promise<void> {
+  const batchSize = 8;
+  for (let offset = 0; offset < artifacts.length; offset += batchSize) {
+    const batch = artifacts.slice(offset, offset + batchSize);
+    const results = await Promise.allSettled(batch.map(async (artifact) => {
+      if (artifact.status === "available") await store.verifyAvailableArtifact(artifact);
+    }));
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+    }
+  }
+}
+
 async function writeOutput(store: ArtifactStore, file: PendingBundleFile): Promise<ReportBundleOutput> {
   const absolutePath = await store.writeBundleFile(file.relativePath, file.content);
   const bytes = Buffer.from(file.content, "utf8");
@@ -63,14 +77,12 @@ export async function writeReportBundle(
   // Do not publish a report which advertises missing, redirected, or mutated
   // evidence. This check intentionally happens before the first derivative is
   // written so report.json can never bless an unverifiable artifact inventory.
-  for (const artifact of safe.artifacts) {
-    if (artifact.status === "available") await store.verifyAvailableArtifact(artifact);
-  }
+  await verifyArtifactsInOrder(store, safe.artifacts);
   await store.prepareReportBundleWrite();
   const html = await writeOutput(store, {
     relativePath: "report.html",
     mediaType: "text/html",
-    content: renderReportHtml(
+    content: renderReportHtmlFromSanitised(
       safe,
       options.htmlSidecars === undefined ? {} : { sidecars: options.htmlSidecars },
     ),
@@ -78,27 +90,27 @@ export async function writeReportBundle(
   const markdown = await writeOutput(store, {
     relativePath: "exports/portable-summary.md",
     mediaType: "text/markdown",
-    content: renderReportMarkdown(safe, "../"),
+    content: renderReportMarkdownFromSanitised(safe, "../"),
   });
   const aiMarkdown = await writeOutput(store, {
     relativePath: "exports/agent-fix-tasks.md",
     mediaType: "text/markdown",
-    content: renderAiCoderReport(safe),
+    content: renderAiCoderReportFromSanitised(safe),
   });
   const ciSummary = options.ci === undefined ? undefined : await writeOutput(store, {
     relativePath: "exports/ci-summary.md",
     mediaType: "text/markdown",
-    content: renderCiSummary(safe, options.ci.failOn),
+    content: renderCiSummaryFromSanitised(safe, options.ci.failOn),
   });
   const junit = options.ci === undefined ? undefined : await writeOutput(store, {
     relativePath: "exports/junit.xml",
     mediaType: "application/xml",
-    content: renderJunitReport(safe, options.ci.failOn),
+    content: renderJunitReportFromSanitised(safe, options.ci.failOn),
   });
   const json = await writeOutput(store, {
     relativePath: "report.json",
     mediaType: "application/json",
-    content: renderReportJson(safe),
+    content: renderReportJsonFromSanitised(safe),
   });
   return {
     reportJson: json,

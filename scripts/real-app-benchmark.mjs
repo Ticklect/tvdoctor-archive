@@ -349,7 +349,7 @@ export async function runBenchmark(manifestPath, outputPath) {
   const manifestBytes = await readFile(absoluteManifest);
   const manifest = validateManifest(JSON.parse(manifestBytes.toString("utf8")));
   const cliPath = resolve(root, "packages/cli/dist/bin.js");
-  if (!existsSync(cliPath)) throw new Error("TVDoctor CLI build is missing. Run npm run build:packages before the benchmark.");
+  if (!existsSync(cliPath)) throw new Error("UIProof CLI build is missing. Run npm run build:packages before the benchmark.");
   const outputRoot = resolve(outputPath);
   await mkdir(dirname(outputRoot), { recursive: true });
   await mkdir(outputRoot);

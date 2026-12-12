@@ -1,6 +1,6 @@
 # React TV / web integration
 
-TVDoctor can test a React TV interface when the app is exposed as an HTTP(S)
+UIProof can test a React TV interface when the app is exposed as an HTTP(S)
 site and its remote-navigation surface is represented by normal focusable DOM
 elements. The web path launches real Chromium, sends Arrow keys, Enter, and
 Escape through the Playwright driver, then observes focus and DOM-derived
@@ -21,10 +21,10 @@ tvdoctor test http://127.0.0.1:3000 --pack navigation --mode quick --output tvdo
 The **unreleased source checkout** also provides the shorter `scan` command:
 
 ```sh
-npm run tvdoctor -- scan http://127.0.0.1:3000 --mode quick --output tvdoctor-react-report
+npm run uiproof -- scan http://127.0.0.1:3000 --mode quick --output tvdoctor-react-report
 ```
 
-React does not need a TVDoctor package or hook. What matters is the rendered UI:
+React does not need a UIProof package or hook. What matters is the rendered UI:
 interactive controls should be focusable DOM elements with stable semantic
 labels, focus should move in response to the same keyboard events that represent
 the remote, and dialogs/overlays should expose their focus boundary in the DOM.
@@ -40,7 +40,7 @@ This example is for a **Vite-based React TV web app** with a committed
 `package-lock.json` and `npm run build` / `npm run preview` scripts. Adapt the
 build and server commands if your app uses another framework. The same GitHub
 Actions job starts the app, waits until it responds over loopback, then runs the
-**published** `Ticklect/tvdoctor@v0.1.0` Action with its required policy inputs.
+**published** `Ticklect/UIProof@v0.1.0` Action with its required policy inputs.
 Save it as `.github/workflows/tv-navigation.yml` in your **TV app repository**:
 
 ```yaml
@@ -88,7 +88,7 @@ jobs:
           exit 1
 
       - name: Audit TV remote navigation
-        uses: Ticklect/tvdoctor@v0.1.0
+        uses: Ticklect/UIProof@v0.1.0
         with:
           target: http://127.0.0.1:3000/
           pack: navigation
@@ -130,7 +130,7 @@ CLI workflow and the unreleased Action baseline integration.
 
 ## Current limits
 
-TVDoctor reads DOM semantics, not the browser accessibility tree. Canvas-only or
+UIProof reads DOM semantics, not the browser accessibility tree. Canvas-only or
 video-rendered controls, closed shadow roots, cross-origin frames, browser chrome,
 DRM prompts, permission surfaces, and external players can reduce or remove
 observability. A Chromium run does not prove behaviour in a smart-TV browser,

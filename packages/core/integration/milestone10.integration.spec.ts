@@ -19,6 +19,8 @@ import {
 const PROBE_PATH: readonly RemoteKey[] = ["RIGHT", "DOWN", "DOWN", "DOWN"];
 
 interface ProbeResult {
+  /** Actual browser URL observed throughout the probe (not an assumed identity). */
+  readonly observedLocation: string;
   readonly beforeFocus: string | null;
   readonly afterFocus: string | null;
   readonly focusRetained: boolean;
@@ -63,9 +65,18 @@ async function runProbe(
       timeoutMs: 2_500,
     },
   });
-  const url = `${fixtureUrl}/?baselineVariant=${variant}`;
+  const url = `${fixtureUrl}/?baselineHarness=1`;
   await driver.launch({ id: `m10-probe-${variant}`, launchUri: url });
   try {
+    const page = driver.getPage();
+    // A local fixture-controlled session state emulates a code change between
+    // independently launched scans without changing their authorized target.
+    // This is not a forged report identity: page.url() is checked below.
+    await page.evaluate((nextVariant) => {
+      window.sessionStorage.setItem("tvdoctorM10Variant", nextVariant);
+    }, variant);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    expect(page.url()).toBe(url);
     let current = await driver.snapshot();
     const transitions: BaselineTransitionObservation[] = [];
     for (const key of PROBE_PATH) {
@@ -109,6 +120,7 @@ async function runProbe(
       toFocusKey: afterFocus,
     });
     return {
+      observedLocation: page.url(),
       beforeFocus,
       afterFocus,
       focusRetained: afterFocus !== null && afterFocus !== undefined,
@@ -210,8 +222,10 @@ test("M10 baseline: clean → regressed → restored lifecycle proves exactly on
     reproduction: { status: "unavailable", reason: "Comparison-only synthetic finding." },
   }];
 
-  const cleanLocation = `${fixtureUrl}/?baselineVariant=clean`;
-  const regressedLocation = `${fixtureUrl}/?baselineVariant=regressed`;
+  const cleanLocation = cleanRun.observedLocation;
+  const regressedLocation = regressedRun.observedLocation;
+  expect(regressedLocation).toBe(cleanLocation);
+  expect(restoredRun.observedLocation).toBe(cleanLocation);
   const cleanInventory = buildInventory(cleanRun);
   const regressedInventory = buildInventory(regressedRun);
   const restoredInventory = buildInventory(restoredRun);
@@ -241,12 +255,26 @@ test("M10 baseline: clean → regressed → restored lifecycle proves exactly on
   expect(cleanAgain.shouldFail).toBe(false);
   expect(cleanAgain.blockers).toEqual([]);
 
-  // GAUNTLET 4: false-positive resistance — an irrelevant metadata change
-  // must not produce the seeded HIGH regression.
-  const noisyReport = buildReport("m10-noisy", `${cleanLocation}&irrelevant=noise`, [], cleanInventory);
+  // GAUNTLET 4: non-identity display metadata does not seed a HIGH regression.
+  const cleanMetadataReport = buildReport("m10-noisy", cleanLocation, [], cleanInventory);
+  const noisyReport = { ...cleanMetadataReport,
+    target: { ...cleanMetadataReport.target, name: "Changed display label" },
+  };
   const noisyInventory = buildInventory(cleanRun);
   const noisyComparison = compareBaseline(baseline, noisyReport, noisyInventory);
   expect(noisyComparison.changes.newIssues).toHaveLength(0);
   expect(noisyComparison.changes.resolvedIssues).toHaveLength(0);
   expect(noisyComparison.shouldFail).toBe(false);
+  expect(noisyComparison.status).toBe("identical");
+
+  // GAUNTLET 5: a different query can identify a different tenant or SPA
+  // state. It must fail closed rather than bypassing the reviewed target.
+  const differentQuery = buildReport("m10-other-query", `${cleanLocation}&irrelevant=noise`, [], cleanInventory);
+  const incompatible = compareBaseline(baseline, differentQuery, cleanInventory);
+  expect(incompatible.status).toBe("failed-closed");
+  expect(incompatible.shouldFail).toBe(true);
+  expect(incompatible.blockers.map((blocker) => blocker.code))
+    .toContain("baseline-target-location-differs");
+  expect(incompatible.changes.newIssues).toEqual([]);
+  expect(incompatible.changes.resolvedIssues).toEqual([]);
 });

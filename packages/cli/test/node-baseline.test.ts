@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -70,9 +71,14 @@ const inventory = {
   status: "complete" as const,
   screens: [{ key: "home", label: "Home" }],
   focusTargets: [{ key: "hero", screenKey: "home", role: "button", name: "Play" }],
-  transitions: [],
+  transitions: [{ key: "home/hero:RIGHT", fromScreenKey: "home", fromFocusKey: "hero", action: "RIGHT" as const, toScreenKey: "home", toFocusKey: "hero" }],
   latencies: [],
 };
+
+function withInventory(source: ReturnType<typeof report>, value: unknown) {
+  const bytes = Buffer.from(JSON.stringify(value));
+  return { ...source, artifacts: [{ id: "run:inventory", kind: "report" as const, status: "available" as const, path: "inventory.json", mediaType: "application/json", byteLength: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }] };
+}
 
 describe("baseline file adapter", () => {
   it("creates and compares versioned baseline files without changing issue ordering", async () => {
@@ -85,8 +91,8 @@ describe("baseline file adapter", () => {
     const comparisonPath = join(root, "comparison.json");
     const known = issue("TVDOCTOR-NAV-KNOWN00000000000000000000001");
     const added = issue("TVDOCTOR-NAV-ADDED00000000000000000000001");
-    await writeFile(firstReport, renderReportJson(report("baseline-run", [known])));
-    await writeFile(currentReport, renderReportJson(report("current-run", [added, known])));
+    await writeFile(firstReport, renderReportJson(withInventory(report("baseline-run", [known]), inventory)));
+    await writeFile(currentReport, renderReportJson(withInventory(report("current-run", [added, known]), inventory)));
     await writeFile(inventoryPath, JSON.stringify(inventory));
 
     await expect(createBaselineFromFiles({
@@ -117,7 +123,7 @@ describe("baseline file adapter", () => {
       status: "regressed",
     });
     const comparisonMarkdown = await readFile(join(root, "comparison.md"), "utf8");
-    expect(comparisonMarkdown).toContain("# TVDoctor Baseline Comparison");
+    expect(comparisonMarkdown).toContain("# UIProof Baseline Comparison");
     expect(comparisonMarkdown).toContain("### Introduced findings");
     expect(comparisonMarkdown).toContain(added.id);
   });
@@ -156,14 +162,14 @@ describe("baseline file adapter", () => {
     };
     const baselineReport = report("baseline-run", []);
     const currentReport = report("current-run", []);
-    await writeFile(baselineReportPath, renderReportJson({
+    await writeFile(baselineReportPath, renderReportJson(withInventory({
       ...baselineReport,
       coverage: { ...baselineReport.coverage, focusStatesDiscovered: baselineInventory.focusTargets.length },
-    }));
-    await writeFile(currentReportPath, renderReportJson({
+    }, baselineInventory)));
+    await writeFile(currentReportPath, renderReportJson(withInventory({
       ...currentReport,
       coverage: { ...currentReport.coverage, focusStatesDiscovered: currentInventory.focusTargets.length },
-    }));
+    }, currentInventory)));
     await writeFile(inventoryPath, JSON.stringify(baselineInventory));
     await createBaselineFromFiles({
       reportPath: baselineReportPath,
@@ -196,10 +202,11 @@ describe("baseline file adapter", () => {
     const inventoryPath = join(root, "inventory.json");
     const baselinePath = join(root, "baseline.json");
     const comparisonPath = join(root, "comparison.json");
-    await writeFile(reportPath, renderReportJson(report("baseline-run", [])));
+    await writeFile(reportPath, renderReportJson(withInventory(report("baseline-run", []), inventory)));
     await writeFile(inventoryPath, JSON.stringify(inventory));
     await createBaselineFromFiles({ reportPath, inventoryPath, outputPath: baselinePath });
     await writeFile(inventoryPath, JSON.stringify({ ...inventory, status: "partial" }));
+    await writeFile(reportPath, renderReportJson(withInventory(report("current-run", []), { ...inventory, status: "partial" })));
 
     const compared = await compareBaselineFromFiles({
       baselinePath,
@@ -221,11 +228,37 @@ describe("baseline file adapter", () => {
     const reportPath = join(root, "report.json");
     const inventoryPath = join(root, "inventory.json");
     const outputPath = join(root, "baseline.json");
-    await writeFile(reportPath, renderReportJson(report("baseline-run", [])));
+    await writeFile(reportPath, renderReportJson(withInventory(report("baseline-run", []), inventory)));
     await writeFile(inventoryPath, JSON.stringify(inventory));
     await writeFile(outputPath, "reviewed");
     await expect(createBaselineFromFiles({ reportPath, inventoryPath, outputPath }))
       .rejects.toMatchObject({ code: "EEXIST" });
     await expect(readFile(outputPath, "utf8")).resolves.toBe("reviewed");
+  });
+
+  it("rejects substituted, modified and unbound inventories for creation and comparison", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tvdoctor-baseline-provenance-"));
+    temporaryDirectories.push(root);
+    const reportPath = join(root, "report.json");
+    const inventoryPath = join(root, "inventory.json");
+    const baselinePath = join(root, "baseline.json");
+    const outputPath = join(root, "comparison.json");
+    await writeFile(reportPath, renderReportJson(withInventory(report("baseline-run", []), inventory)));
+    await writeFile(inventoryPath, JSON.stringify(inventory));
+    await createBaselineFromFiles({ reportPath, inventoryPath, outputPath: baselinePath });
+    const alternate = join(root, "alternate.json");
+    await writeFile(alternate, JSON.stringify(inventory));
+    const rejects = async (path: string, message: RegExp) => {
+      await expect(createBaselineFromFiles({ reportPath, inventoryPath: path, outputPath })).rejects.toThrow(message);
+      await expect(compareBaselineFromFiles({ baselinePath, reportPath, inventoryPath: path, outputPath })).rejects.toThrow(message);
+    };
+    await rejects(alternate, /path must match/u);
+    await writeFile(inventoryPath, JSON.stringify(inventory).replace("Home", "H0me"));
+    await rejects(inventoryPath, /SHA-256/u);
+    await writeFile(inventoryPath, JSON.stringify(inventory) + " ");
+    await rejects(inventoryPath, /size/u);
+    await writeFile(reportPath, renderReportJson(report("current-run", [])));
+    await rejects(inventoryPath, /descriptor/u);
+    await expect(readFile(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

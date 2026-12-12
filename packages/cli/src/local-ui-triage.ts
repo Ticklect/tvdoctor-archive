@@ -223,7 +223,7 @@ async function load(root: string, path: string): Promise<Record<string, unknown>
   }
 }
 function issueId(value: unknown): string | null {
-  // TVDoctor's produced IDs are opaque, prefixed identities. Page text is not.
+  // UIProof's produced IDs are opaque, prefixed identities. Page text is not.
   return typeof value === "string" && /^TVDOCTOR-[A-Za-z0-9-]{1,150}$/u.test(value) ? value : null;
 }
 
@@ -254,7 +254,7 @@ async function issueTestExport(
   root: string, base: string, id: string, reportContent: string, jobId: string,
 ): Promise<string | undefined> {
   // There is no canonical export manifest yet. Only accept the exact output
-  // of TVDoctor's deterministic, completed-report exporter.
+  // of UIProof's deterministic, completed-report exporter.
   if (!/^TVDOCTOR-[A-Za-z0-9-]{1,180}$/u.test(id)) return undefined;
   const path = `exports/${id}.spec.js`;
   const file = await safeFile(root, join(base, path));
@@ -484,7 +484,7 @@ async function collectSpaReview(
   const graphPath = await safeFile(root, "spa/graph.html");
   if (graphPath === null) { fail(); return; }
   const graph = await readFile(graphPath, "utf8").catch(() => "");
-  if (!graph.includes("<title>TVDoctor SPA journey graph</title>")
+  if (!graph.includes("<title>UIProof SPA journey graph</title>")
     || !graph.includes('id="issues"')
     || !graph.includes(`<strong>${String(issues.length)}</strong><span>Heuristic review leads</span>`)
     || (graph.match(/<article class="issue">/gu) ?? []).length !== Math.min(40, issues.length)

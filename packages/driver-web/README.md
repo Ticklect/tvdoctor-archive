@@ -1,6 +1,6 @@
 # `@tvdoctor/driver-web`
 
-Experimental Playwright driver for TVDoctor's deterministic web testing path.
+Experimental Playwright driver for UIProof's deterministic web testing path.
 
 It launches Chromium, sends the six initial remote keys as real keyboard input,
 waits for focus/DOM/`aria-busy` stability, and records bounded DOM snapshots,

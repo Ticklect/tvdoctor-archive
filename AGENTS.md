@@ -1,6 +1,6 @@
-# TVDoctor contributor instructions
+# UIProof contributor instructions
 
-TVDoctor is a local-first UI auditor for coding agents. Its MCP tools let an
+UIProof is a local-first UI auditor for coding agents. Its MCP tools let an
 agent scan a running app, inspect evidence, and independently verify supported
 original failures after the agent edits the application. The shared engine
 discovers screens and focus paths for browser keyboard and TV remote navigation.
@@ -40,6 +40,7 @@ or evidence limits were reached.
 
 ## Verification
 
+- Install the isolated browser fixtures with `npm ci --prefix fixtures/framework-market` before the full suite.
 - Run targeted Vitest tests for changed code, then `npm run test:unit`,
   `npm run lint`, `npm run typecheck`, and `npm run build:packages`.
 - For web driver or traversal changes, run

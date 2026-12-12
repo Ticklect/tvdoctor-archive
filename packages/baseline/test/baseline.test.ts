@@ -14,14 +14,15 @@ import {
   type BaselineObservationInventory,
 } from "../src/index.js";
 
-function issue(id: string, severity: TVDoctorIssue["severity"] = "high"): TVDoctorIssue {
+function issue(id: string, severity: TVDoctorIssue["severity"] = "high",
+  confidence: TVDoctorIssue["confidence"] = "deterministic"): TVDoctorIssue {
   return {
     id,
     rule: "fixture.regression",
     title: `Issue ${id}`,
     description: "A deliberate semantic regression.",
     severity,
-    confidence: "deterministic",
+    confidence,
     pack: "navigation",
     screen: "home",
     expected: "Expected focus target",
@@ -113,6 +114,44 @@ describe("semantic baselines", () => {
     expect(renderBaselineJson(baseline)).toBe(renderBaselineJson(baseline));
     expect(defaultTargetId("web", "https://example.test/app?secret=no#state"))
       .toBe("web:https://example.test/app");
+  });
+
+  it("rejects vacuous navigation baselines with no completed pack or empty screen/focus evidence", () => {
+    expect(() => createBaseline(report("no-packs", [], {
+      coverage: { ...report("no-packs").coverage, packs: [] },
+    }), inventory())).toThrow(/navigation pack/u);
+    expect(() => createBaseline(report("empty-inventory"), inventory({
+      screens: [], focusTargets: [], transitions: [],
+    })))
+      .toThrow(/non-empty, report-consistent/u);
+    expect(() => createBaseline(report("count-mismatch", [], {
+      coverage: { ...report("count-mismatch").coverage, focusStatesDiscovered: 1 },
+    }), inventory())).toThrow(/report-consistent/u);
+    expect(() => createBaseline(report("missing-original-transition-count", [], {
+      coverage: { ...report("missing-original-transition-count").coverage, transitionsTested: 0 },
+    }), inventory())).toThrow(/transition coverage evidence/u);
+  });
+
+  it("fails closed rather than resolving findings when current navigation coverage is empty", () => {
+    const baseline = createBaseline(report("before", [issue("still-present")]), inventory());
+    const noPacks = compareBaseline(baseline, report("no-packs", [], {
+      coverage: { ...report("no-packs").coverage, packs: [] },
+    }), inventory());
+    expect(noPacks).toMatchObject({ status: "failed-closed", shouldFail: true });
+    expect(noPacks.changes.resolvedIssues).toEqual([]);
+    expect(noPacks.blockers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "navigation-coverage-incomplete" }),
+      expect.objectContaining({ code: "pack-incomplete" }),
+    ]));
+
+    const emptyInventory = compareBaseline(baseline, report("empty-inventory"), inventory({
+      screens: [], focusTargets: [], transitions: [],
+    }));
+    expect(emptyInventory).toMatchObject({ status: "failed-closed", shouldFail: true });
+    expect(emptyInventory.changes.resolvedIssues).toEqual([]);
+    expect(emptyInventory.blockers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "navigation-coverage-incomplete" }),
+    ]));
   });
 
   it("redacts target-controlled inventory text before baseline persistence", () => {
@@ -252,6 +291,169 @@ describe("semantic baselines", () => {
       resolvedIssues: [],
       unchangedIssues: [],
     } });
+  });
+
+  it("treats severity escalation and confidence downgrade on a stable finding ID as regressions", () => {
+    const known = issue("same-finding", "medium", "deterministic");
+    const baseline = createBaseline(report("before", [known]), inventory());
+    const after = compareBaseline(baseline, report("after", [
+      issue("same-finding", "critical", "heuristic"),
+    ]), inventory());
+
+    expect(after).toMatchObject({ status: "regressed", shouldFail: true });
+    expect(after.changes.newIssues).toEqual([]);
+    expect(after.changes.resolvedIssues).toEqual([]);
+    expect(after.changes.unchangedIssues).toHaveLength(1);
+    expect(after.changes.issueMetadataChanges).toEqual([expect.objectContaining({
+      id: "same-finding", severityEscalated: true, confidenceDowngraded: true,
+      before: expect.objectContaining({ severity: "medium", confidence: "deterministic" }),
+      after: expect.objectContaining({ severity: "critical", confidence: "heuristic" }),
+    })]);
+    expect(renderComparisonMarkdown(after)).toContain("Finding metadata changes");
+  });
+
+  it("fails closed when engine version or scan mode differs from the reviewed baseline", () => {
+    const baseline = createBaseline(report("before"), inventory());
+    const version = compareBaseline(baseline, report("after", [], { run: {
+      ...report("after").run, tvdoctorVersion: "0.2.0",
+    } }), inventory());
+    expect(version).toMatchObject({ status: "failed-closed", shouldFail: true,
+      blockers: [expect.objectContaining({ code: "baseline-version-incompatible" })] });
+
+    const mode = compareBaseline(baseline, report("after", [], { run: {
+      ...report("after").run, mode: "quick",
+    } }), inventory());
+    expect(mode).toMatchObject({ status: "failed-closed", shouldFail: true,
+      blockers: [expect.objectContaining({ code: "baseline-mode-incompatible" })] });
+  });
+
+  it("stores a deterministic privacy-safe binding to the full destination, environment and budgets", () => {
+    const original = report("context-original", [], {
+      target: { ...report("context-original").target,
+        location: "https://example.test/workspace?tenant=PRIVATE_TENANT_QUERY#private-state",
+        environment: { inputMode: "keyboard", protectedReadyHash: "PRIVATE_AUTH_BINDING" } },
+    });
+    const baseline = createBaseline(original, inventory(), { createdAt: "2026-08-22T11:00:00Z" });
+    const json = renderBaselineJson(baseline);
+    expect(json).toContain("targetLocationSha256");
+    expect(json).toContain("environmentSha256");
+    expect(json).not.toContain("PRIVATE_TENANT_QUERY");
+    expect(json).not.toContain("private-state");
+    expect(json).not.toContain("PRIVATE_AUTH_BINDING");
+    expect(baseline.comparisonContext?.budget).toEqual(original.coverage.budget);
+    expect(baseline.comparisonContext?.transitionsTested).toBe(1);
+    expect(parseBaseline(JSON.parse(json))).toEqual(baseline);
+
+    const ordered = createBaseline({ ...original, target: {
+      ...original.target, environment: { protectedReadyHash: "PRIVATE_AUTH_BINDING", inputMode: "keyboard" },
+    } }, inventory(), { createdAt: "2026-08-22T11:00:00Z" });
+    expect(renderBaselineJson(ordered)).toBe(json);
+    const current = { ...original, run: { ...original.run, id: "context-current" } };
+    expect(compareBaseline(baseline, current, inventory())).toMatchObject({
+      status: "identical", shouldFail: false, blockers: [],
+    });
+  });
+
+  it.each([
+    {
+      name: "changed tenant query",
+      code: "baseline-target-location-differs",
+      current: report("after-query", [], { target: {
+        ...report("after-query").target, location: "http://127.0.0.1:4173/?regression=on",
+      } }),
+    },
+    {
+      name: "changed auth/environment binding",
+      code: "baseline-environment-differs",
+      current: report("after-auth", [], { target: {
+        ...report("after-auth").target, environment: { authReadyDigest: "different" },
+      } }),
+    },
+    {
+      name: "changed input mode",
+      code: "baseline-environment-differs",
+      current: report("after-input", [], { target: {
+        ...report("after-input").target, environment: { inputMode: "remote" },
+      } }),
+    },
+    {
+      name: "reduced navigation budgets",
+      code: "baseline-budget-differs",
+      current: report("after-budget", [], { coverage: {
+        ...report("after-budget").coverage,
+        budget: { ...report("after-budget").coverage.budget, maxActions: 1 },
+      } }),
+    },
+    {
+      name: "stale same-run report",
+      code: "baseline-run-reused",
+      current: report("before"),
+    },
+    {
+      name: "missing transition coverage proof",
+      code: "navigation-coverage-proof-missing",
+      current: report("after-no-transitions", [], { coverage: {
+        ...report("after-no-transitions").coverage, transitionsTested: 0,
+      } }),
+    },
+    {
+      name: "no physical action proof",
+      code: "navigation-coverage-proof-missing",
+      current: report("after-no-actions", [], { coverage: {
+        ...report("after-no-actions").coverage, actionsSent: 0,
+      } }),
+    },
+  ])("fails closed before claiming issues resolved for $name", ({ code, current }) => {
+    const baseline = createBaseline(report("before", [issue("original-defect")]), inventory());
+    const comparison = compareBaseline(baseline, current, inventory());
+    expect(comparison.status).toBe("failed-closed");
+    expect(comparison.shouldFail).toBe(true);
+    expect(comparison.blockers.map((blocker) => blocker.code)).toContain(code);
+    expect(comparison.changes.resolvedIssues).toEqual([]);
+  });
+
+  it("fails closed on legacy baselines that cannot prove their recorded scan conditions", () => {
+    const current = createBaseline(report("before"), inventory());
+    const { comparisonContext, ...legacy } = current;
+    expect(comparisonContext).toBeDefined();
+    expect(parseBaseline(legacy).comparisonContext).toBeUndefined();
+    expect(compareBaseline(legacy, report("after"), inventory())).toMatchObject({
+      status: "failed-closed", shouldFail: true,
+      blockers: [expect.objectContaining({ code: "baseline-comparison-context-missing" })],
+    });
+    expect(() => parseBaseline({ ...current,
+      comparisonContext: { ...current.comparisonContext, targetLocationSha256: "not-a-digest" },
+    })).toThrow(/SHA-256/u);
+  });
+
+  it("reports stable-key accessible labels as review changes, and role drift as a regression", () => {
+    const baseline = createBaseline(report("before"), inventory());
+    const labelDrift = inventory({
+      screens: [{ key: "home", label: "Private workspace" }, { key: "details", label: "Details" }],
+      focusTargets: [
+        { key: "hero", screenKey: "home", role: "button", name: "Delete all records" },
+        { key: "back", screenKey: "details", role: "button", name: "Back" },
+      ],
+    });
+    const reviewed = compareBaseline(baseline, report("after-label"), labelDrift);
+    expect(reviewed).toMatchObject({ status: "changed", shouldFail: false, blockers: [] });
+    expect(reviewed.changes.screenMetadataChanges).toEqual([expect.objectContaining({ key: "home" })]);
+    expect(reviewed.changes.focusMetadataChanges).toEqual([expect.objectContaining({
+      key: "hero", nameChanged: true, roleChanged: false,
+    })]);
+    expect(renderComparisonMarkdown(reviewed)).toContain("Changed screen labels (review)");
+    expect(renderComparisonMarkdown(reviewed)).toContain("Delete all records");
+
+    const roleDrift = compareBaseline(baseline, report("after-role"), inventory({
+      focusTargets: [
+        { key: "hero", screenKey: "home", role: "link", name: "Play" },
+        { key: "back", screenKey: "details", role: "button", name: "Back" },
+      ],
+    }));
+    expect(roleDrift).toMatchObject({ status: "regressed", shouldFail: true });
+    expect(roleDrift.changes.focusMetadataChanges).toEqual([expect.objectContaining({
+      key: "hero", nameChanged: false, roleChanged: true,
+    })]);
   });
 
   it("classifies screen, focus, transition, and latency regressions", () => {

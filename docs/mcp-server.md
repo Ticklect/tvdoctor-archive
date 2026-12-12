@@ -1,9 +1,9 @@
-# Scan, fix, and verify with TVDoctor MCP
+# Scan, fix, and verify with UIProof MCP
 
-Connect TVDoctor to your coding agent to investigate bugs in a running web app.
-TVDoctor maps the UI, records observed failures, and independently retests supported
+Connect UIProof to your coding agent to investigate bugs in a running web app.
+UIProof maps the UI, records observed failures, and independently retests supported
 fixes. Your agent reads that evidence, edits your application, and runs its normal
-tests. TVDoctor runs locally over stdio with no TVDoctor account, API key, or cloud storage.
+tests. UIProof runs locally over stdio. It retains the server ID `tvdoctor` and the existing tool names.
 
 If your client exposes MCP prompts, select `tvdoctor_repair_workflow`. It gives
 the agent the scan, evidence, code repair, and independent verification steps.
@@ -18,7 +18,7 @@ install the matching Chromium runtime once:
 ```sh
 npm ci
 npm run build
-npm run tvdoctor -- setup
+npm run uiproof -- setup
 ```
 
 The server can then be started with `npm run mcp` from the repository root.
@@ -29,7 +29,7 @@ looks like:
 ```json
 {
   "mcpServers": {
-    "tvdoctor": {
+    "uiproof": {
       "command": "node",
       "args": ["C:/absolute/path/to/tv-docter/packages/cli/dist/mcp-bin.js"]
     }
@@ -38,24 +38,25 @@ looks like:
 ```
 
 Change the argument to the actual absolute location of the compiled
-`mcp-bin.js`. The main TVDoctor CLI and MCP server use the same local Chromium
-runtime; install the supported Playwright browser first with `tvdoctor setup`
-if Chromium is missing. The package declares a `tvdoctor-mcp` binary for a
-future npm release, but **TVDoctor is not yet published on npm**. After
+`mcp-bin.js`. The main UIProof CLI and MCP server use the same local Chromium
+runtime; install the supported Playwright browser first with `uiproof setup`
+if Chromium is missing. The package declares both `uiproof-mcp` and `tvdoctor-mcp` binaries for a
+future npm release, but **UIProof is not yet published on npm**. After
 publication, the intended host command is
-`npx --yes --package=tvdoctor tvdoctor-mcp`; until then, use the compiled local
+`npx --yes --package=tvdoctor uiproof-mcp`; until then, use the compiled local
 path above.
 
 ### Coding-agent clients (source checkout)
 
-These Windows examples assume a checkout at `C:/src/tvdoctor`. Substitute
-your checkout's absolute path and keep the quotes if it contains spaces.
+On Windows, with the current checkout at `D:\UIProof`, the following commands
+start the same **local** server. Adjust the absolute file path if your checkout
+is elsewhere.
 
 **Codex desktop, CLI, and IDE extension**
 
 ```powershell
-codex mcp add tvdoctor -- node "C:/src/tvdoctor/packages/cli/dist/mcp-bin.js"
-codex mcp get tvdoctor
+codex mcp add uiproof -- node "D:/UIProof/packages/cli/dist/mcp-bin.js"
+codex mcp get uiproof
 ```
 
 These Codex clients share MCP settings on the same host. Open a new session
@@ -65,12 +66,12 @@ after registering the server so the client can discover its tools.
 **Claude Code:**
 
 ```powershell
-claude mcp add --transport stdio tvdoctor -- node "C:/src/tvdoctor/packages/cli/dist/mcp-bin.js"
-claude mcp get tvdoctor
+claude mcp add --transport stdio uiproof -- node "D:/UIProof/packages/cli/dist/mcp-bin.js"
+claude mcp get uiproof
 ```
 
 Run the commands from the project you want to audit. To reuse this server
-across projects on the same machine, add `--scope user` before `tvdoctor` in
+across projects on the same machine, add `--scope user` before `uiproof` in
 the `claude mcp add` command. Open a Claude Code session and use `/mcp` to check
 the connection.
 [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
@@ -81,10 +82,10 @@ the connection.
 ```json
 {
   "mcpServers": {
-    "tvdoctor": {
+    "uiproof": {
       "type": "stdio",
       "command": "node",
-      "args": ["C:/src/tvdoctor/packages/cli/dist/mcp-bin.js"]
+      "args": ["D:/UIProof/packages/cli/dist/mcp-bin.js"]
     }
   }
 }
@@ -93,7 +94,7 @@ the connection.
 **VS Code**
 
 Use `.vscode/mcp.json` with a top-level `servers` object in place
-of Cursor's `mcpServers`. The `tvdoctor` entry uses the same `type`, `command`
+of Cursor's `mcpServers`. The `uiproof` entry uses the same `type`, `command`
 and `args` fields. Use **MCP: List Servers** to check the connection.
 [VS Code MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
 
@@ -114,9 +115,9 @@ workflow when they connect.
 To try the connection, start an authorized local app and give your agent its
 URL using a prompt like this one.
 
-> I authorize TVDoctor to scan my running app at `http://127.0.0.1:5173/`.
+> I authorize UIProof to scan my running app at `http://127.0.0.1:5173/`.
 > Poll for the result and inspect the evidence. Fix a confirmed issue in the
-> application code and run the relevant project tests. If TVDoctor supports
+> application code and run the relevant project tests. If UIProof supports
 > independent verification for the issue, verify the fix against its original
 > scan and issue IDs. Report the verification result, review leads, and untested
 > coverage.
@@ -125,13 +126,13 @@ URL using a prompt like this one.
 
 | Tool | Purpose |
 | --- | --- |
-| `tvdoctor_scan` | Start a safe bounded website scan and return a `scan_id` immediately. Optional `keyboard_interactions: true` enables existing restricted Enter/Escape checks. A `journey` ID requires exact target-bound registration by the trusted host. |
+| `tvdoctor_scan` | Start a safe bounded website scan and return a `scan_id` immediately. Optional `keyboard_interactions: true` enables existing restricted Enter/Escape checks. Optional `navigation_restoration` selects `root-only`, `verified-live-only`, or `verified-local` for this request. A `journey` ID requires exact target-bound registration by the trusted host. |
 | `tvdoctor_site` | Run the production static-anchor same-origin site scanner on up to three keyboard routes, optionally `explore_spa: true` for bounded, experimental SPA journey discovery. |
 | `tvdoctor_responsive` | Run the production responsive browser audit at mobile, tablet and desktop widths on up to two routes. |
 | `tvdoctor_site_index` | Inspect a site scan's saved route index without exposing route URLs or local paths. |
 | `tvdoctor_responsive_index` | Inspect viewport observations, termination and heuristic layout findings. |
-| `tvdoctor_status` | Poll `pending`, `completed`, `partial`, `failed` or `cancelled`. |
-| `tvdoctor_findings` | Read issues, confidence and coverage counters from a validated report. |
+| `tvdoctor_status` | Check the scan state and `next_tool`. Optional `wait_ms` waits for a terminal state. |
+| `tvdoctor_findings` | Wait for and read issues, confidence and coverage from a validated report. Omit `wait_ms` for an immediate read. |
 | `tvdoctor_triage` | Prioritize up to 12 findings from one completed, session-owned single-page scan. Checks the sealed report before and after offline inspection and validates inspected evidence artifacts. Returns text summaries, confidence, coverage, integrity status and artifact IDs without screenshot bytes or local paths. |
 | `tvdoctor_evidence` | List evidence metadata or explicitly retrieve a supported, small artifact. |
 | `tvdoctor_issue_details` | Retrieve one validated issue's privacy-safe replay keypresses or checkpointed SPA journey, or responsive screenshot reference. Requires the exact `issue_id` from `tvdoctor_findings`; site page findings may also require `route_number`. |
@@ -142,11 +143,13 @@ URL using a prompt like this one.
 
 ## Coding-agent workflow
 
-TVDoctor is designed to act as an independent QA tool for a coding agent. The
+UIProof is designed to act as an independent QA tool for a coding agent. The
 agent starts the application using the project's normal development command,
 then uses the MCP tools to inspect the running application:
 
 1. Call `tvdoctor_scan` with the local application URL and `authorized: true`.
+   For a TV web app, use `input: "remote"` to test D-pad navigation.
+   APK installation and device interaction are available through the CLI only.
    The default scan uses bounded Tab/Shift+Tab keyboard navigation. Set
    `keyboard_interactions: true` to additionally attempt policy-checked
    Enter/Escape interactions where the current focused control is safe.
@@ -154,12 +157,25 @@ then uses the MCP tools to inspect the running application:
    default). Omit the option for Tab/Shift+Tab-only scanning; `false`, strings,
    and remote input with the opt-in are rejected. All existing action budgets,
    state checks, and restricted interaction policies remain in effect.
+   Set `navigation_restoration: "verified-local"` to let a scan reconstruct a
+   queued state through previously observed navigation edges. In keyboard
+   scans, this includes Tab and Shift+Tab when allowed by the replay policy.
+   UIProof checks fresh focus before a local keyboard path, verifies each
+   step, and tries a verified root restoration on divergence. Every physical
+   key still counts against the budget. The request overrides the host's
+   `TVDOCTOR_WEB_NAV_RESTORATION` setting for that scan only.
    A trusted host may provision an exact target-bound journey ID. The agent
    supplies `journey: "login"` with `authorized: true`; the `journey` value is
    **never a file path**. Repeat the same ID in `tvdoctor_replay` and
    `tvdoctor_verify_fix` for findings from that original scan.
-2. Poll `tvdoctor_status` until the result is no longer `pending`.
-3. Call `tvdoctor_findings` for observed issues and coverage. For a completed
+2. Call `tvdoctor_findings` with `{"scan_id":"<returned ID>","wait_ms":15000}`.
+   Repeat this read only while `status` is `pending`. An empty pending page
+   says nothing about defects. Both `tvdoctor_findings` and `tvdoctor_status`
+   accept an integer wait of 0–20000 ms, default 0. The wait affects only the
+   read. It never changes the scan budget. Use `tvdoctor_cancel` to stop a scan.
+   For status alone, `tvdoctor_status` suggests the next read in `next_tool`.
+   When no report is available, this field is null and coverage is unknown.
+3. Inspect the returned findings and coverage. For a completed
    single-page scan, also call `tvdoctor_triage` using only the
    returned `scan_id`. It prioritizes `VERIFIED`, `REVIEW`, and `UNTESTED`
    original findings and reports when findings or evidence checks were bounded.
@@ -170,16 +186,16 @@ then uses the MCP tools to inspect the running application:
    always `null`, and its stored replay has `freshlyVerified: false`.
 4. Use the issue details and reproduction to locate the relevant application code.
    Fix a confirmed problem and run the app's usual tests. Keep the same target
-   URL and MCP session so TVDoctor can still access the original evidence.
+   URL and MCP session so UIProof can still access the original evidence.
 5. Call `tvdoctor_verify_fix` with the **original** `scan_id`, exact `issue_id`,
-   and `authorized: true`. TVDoctor independently reloads the same target and
+   and `authorized: true`. UIProof independently reloads the same target and
    runs the stored sequence against its original finding and corrected-state
    predicate. It never substitutes a fresh generic scan.
 6. Treat `verification_status: "FIXED"` as verified only for that supported
    finding and its bounded conditions. `REPRODUCED` means the original defect
    persists. `INCONCLUSIVE` means no fix claim is justified.
-7. Run another `tvdoctor_scan` with the **same target, input, duration, action
-   budget and screenshot settings**, then call `tvdoctor_compare` with
+7. Run another `tvdoctor_scan` with the **same target, input, restoration,
+   duration, action budget and screenshot settings**, then call `tvdoctor_compare` with
    `baseline_scan_id` and `current_scan_id`. A finding absent from the second
    scan is a **no-longer-observed** finding, not independently proven fixed;
    use `tvdoctor_verify_fix` for that proof.
@@ -241,7 +257,7 @@ contain a deterministic failure and exactly one trusted `verified-fact` witness
 from `tvdoctor.keyboard.modal-open/v1`, identifying the original button opener
 and newly opened `dialog`/`alertdialog` by matching stable IDs, semantic roles
 and accessible names. The transition must record opener → modal while focus
-actually stayed on that same opener. TVDoctor recompiles the original replay
+actually stayed on that same opener. UIProof recompiles the original replay
 with its original issue and demands
 `keyboardOracle: "modal-open-focus-not-transferred"` plus the exact compiled
 `keyboardModalOpenIdentity` matching both sides of that transition. The core
@@ -311,7 +327,7 @@ unchanged, with journeys disabled until a trusted host registers them.
 
 An agent instruction can make this workflow part of normal development:
 
-> For UI-related changes, run the relevant local application and use TVDoctor
+> For UI-related changes, run the relevant local application and use UIProof
 > to explore its navigation. Inspect every finding and its evidence. Fix
 > deterministic findings when appropriate, then call `tvdoctor_verify_fix`
 > for rule-supported original findings. Run a matching second scan and call
@@ -390,7 +406,7 @@ potentially private page copy is omitted.
 
 For a bounded multi-route scan, call `tvdoctor_site` with
 `{"url":"http://127.0.0.1:5173/","authorized":true,"max_pages":2}`.
-This runs the existing `tvdoctor site` command with quick keyboard
+This runs the existing `uiproof site` command with quick keyboard
 navigation and the production static HTML anchor policy. It does not submit
 forms or follow unsafe mutation-looking links. The maximum is three pages.
 Use `tvdoctor_status`, then `tvdoctor_site_index` to view the route
@@ -432,7 +448,7 @@ No video recording or Playwright export is provided for SPA Back leads.
 
 For browser layout checks, call `tvdoctor_responsive` with
 `{"url":"http://127.0.0.1:5173/","authorized":true,"max_pages":1}`.
-This runs the existing `tvdoctor responsive` command in quick mode,
+This runs the existing `uiproof responsive` command in quick mode,
 inspecting mobile (390×844), tablet (768×1024) and desktop (1280×720).
 The maximum is two routes. Use `tvdoctor_responsive_index` to inspect
 the viewport matrix, coverage limits and bounded findings, and

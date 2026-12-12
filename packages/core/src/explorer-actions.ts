@@ -2,6 +2,7 @@ import type { RemoteKey, StateSnapshot, TVDoctorDriver } from "@tvdoctor/protoco
 
 import {
   pressAndObserve,
+  UndeliveredForegroundInputError,
   type NormalisedActionSettlingOptions,
   type SettledActionObservation,
 } from "./action-settling.js";
@@ -14,6 +15,7 @@ import type { QueueEntry } from "./explorer-frontier.js";
 import {
   DurationBudgetExceeded,
   incomplete,
+  type RestoreResult,
 } from "./explorer-restoration.js";
 
 type DurationBudgetRunner = <T>(
@@ -52,6 +54,7 @@ export type ExplorerStateActionResult =
 export type ExplorerActionExecutionResult =
   | { readonly status: "observed"; readonly observation: SettledActionObservation }
   | { readonly status: "unsettled" }
+  | { readonly status: "undelivered-foreground" }
   | { readonly status: "stop"; readonly termination: ExplorationTermination };
 
 export interface ExplorerActionExecutionInput {
@@ -63,6 +66,70 @@ export interface ExplorerActionExecutionInput {
   readonly signalAborted: () => boolean;
   readonly clearLiveState: () => void;
   readonly onSettlingObservation: (snapshotsObserved: number, settled: boolean) => void;
+}
+
+interface VerifiedActionExecutorOptions extends Omit<ExplorerActionExecutionInput, "key"> {
+  readonly restore: (entry: QueueEntry) => Promise<RestoreResult>;
+  readonly workBudgetTermination: () => ExplorationTermination | null;
+  readonly observeSnapshot: (snapshot: StateSnapshot) => void;
+  readonly recordAttempt: () => void;
+  readonly continueAfterVerifiedReplayDivergence: boolean;
+}
+
+type VerifiedActionResult =
+  | { readonly status: "observed"; readonly observation: SettledActionObservation; readonly beforeSnapshot: StateSnapshot }
+  | { readonly status: "unsettled" }
+  | { readonly status: "stop"; readonly termination: ExplorationTermination }
+  | { readonly status: "deferred-state"; readonly termination: ExplorationTermination }
+  | { readonly status: "deferred-action"; readonly termination: ExplorationTermination };
+
+export function createVerifiedActionExecutor(options: VerifiedActionExecutorOptions) {
+  async function prepare(entry: QueueEntry, allowReplayDivergence: boolean): Promise<RestoreResult> {
+    const before = options.workBudgetTermination();
+    if (before !== null) return { status: "stop", termination: before };
+    const restored = await options.restore(entry);
+    if (restored.status === "stop" && allowReplayDivergence
+      && restored.termination.reason === "replay-diverged"
+      && restored.termination.restorationRejectionReason === "replay-checkpoint-diverged") {
+      return { status: "skip", termination: restored.termination };
+    }
+    if (restored.status !== "ok") return restored;
+    options.observeSnapshot(restored.snapshot);
+    const after = options.workBudgetTermination();
+    return after === null ? restored : { status: "stop", termination: after };
+  }
+
+  return async (entry: QueueEntry, key: RemoteKey): Promise<VerifiedActionResult> => {
+    const execute = async (): Promise<ExplorerActionExecutionResult> => {
+      options.recordAttempt();
+      return await executeExplorerAction({ ...options, key });
+    };
+    const initial = await prepare(entry, options.continueAfterVerifiedReplayDivergence);
+    if (initial.status === "stop") return initial;
+    if (initial.status === "skip") return { status: "deferred-state", termination: initial.termination };
+
+    let beforeSnapshot = initial.snapshot;
+    let execution = await execute();
+    if (execution.status === "undelivered-foreground") {
+      // Only a proven pre-dispatch rejection can be retried. Restore and
+      // observe the exact source again before delivering the key.
+      const recovered = await prepare(entry, false);
+      if (recovered.status === "stop") return recovered;
+      if (recovered.status === "skip") return { status: "deferred-state", termination: recovered.termination };
+      beforeSnapshot = recovered.snapshot;
+      execution = await execute();
+    }
+    if (execution.status === "undelivered-foreground") {
+      return {
+        status: "deferred-action",
+        termination: incomplete(
+          "target-foreground-lost",
+          "Target foreground could not be verified after one bounded restoration; no input was dispatched.",
+        ),
+      };
+    }
+    return execution.status === "observed" ? { ...execution, beforeSnapshot } : execution;
+  };
 }
 
 function hookFailure(error: unknown, signalAborted: () => boolean): ExplorationTermination {
@@ -132,6 +199,9 @@ export async function executeExplorerAction(
     if (input.signalAborted()) return { status: "stop", termination: incomplete("interrupted") };
     if (error instanceof DurationBudgetExceeded) {
       return { status: "stop", termination: incomplete("max-duration") };
+    }
+    if (error instanceof UndeliveredForegroundInputError) {
+      return { status: "undelivered-foreground" };
     }
     return {
       status: "stop",

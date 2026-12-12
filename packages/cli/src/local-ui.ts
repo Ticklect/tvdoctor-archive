@@ -199,7 +199,7 @@ export interface LocalUiOptions {
   readonly port?: number;
   /** An isolated parent folder for generated reports; no other directories are served. */
   readonly outputRoot?: string;
-  /** Must execute TVDoctor's real scanner. Injected for deterministic server tests. */
+  /** Must execute UIProof's real scanner. Injected for deterministic server tests. */
   readonly runScan: (request: LocalUiScanRequest) => Promise<LocalUiScanOutcome>;
   /** Real first-run QA workflow, via the CLI host's public `qa` entry point. */
   readonly runQa?: (request: LocalUiQaRequest) => Promise<QaWorkflowResult>;
@@ -781,7 +781,22 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
   let current: Job | null = null;
   let origin = "";
   let host = "";
-  const scanActive = (): boolean => current?.state === "running" || current?.state === "cancelling";
+  let shuttingDown = false;
+  let activeJob: Promise<void> | null = null;
+  const scanActive = (): boolean => shuttingDown || activeJob !== null
+    || current?.state === "running" || current?.state === "cancelling";
+  const admit = (job: Job): void => {
+    if (scanActive()) throw new RequestError(409, "An audit is already running or the dashboard is shutting down.");
+    current = job;
+  };
+  const track = (task: Promise<void>): void => {
+    activeJob = task;
+    void task.then(() => {
+      if (activeJob === task) activeJob = null;
+    }, () => {
+      if (activeJob === task) activeJob = null;
+    });
+  };
 
   async function manifestUnchanged(job: Job): Promise<boolean> {
     if (job.manifestPath === undefined || job.manifestSha256 === undefined) return false;
@@ -1051,11 +1066,8 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         job.state = job.controller.signal.aborted ? "cancelled" : "failed";
         job.message = "Project evidence was unavailable or inconsistent. No clean result was certified.";
       } else {
-        job.project = validated;
-        job.manifestPath = manifestPath;
-        job.projectConfigUrl = `/api/project/${job.id}/manifest`;
-        job.reportDirectory = await realpath(outputPath);
-        job.acceptReady = options.runProjectAccept !== undefined && validated.acceptReady;
+        const reportDirectory = await realpath(outputPath);
+        let handoffUrl: string | undefined;
         try {
           // Produce an immediately useful local repair handoff using the
           // existing source-verified offline flow; never invent issue details.
@@ -1063,10 +1075,23 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
           const handoff = await createFirstRunHandoff({ projectSummaryPath: join(outputPath, "summary.json") });
           await writeFile(join(outputPath, "AGENT_PROJECT_HANDOFF.txt"),
             formatFirstRunHandoff(handoff), { flag: "wx", mode: 0o600 });
-          job.projectHandoffUrl = `/reports/${job.id}/AGENT_PROJECT_HANDOFF.txt`;
+          handoffUrl = `/reports/${job.id}/AGENT_PROJECT_HANDOFF.txt`;
         } catch {
           // A missing handoff is visible by the absence of its link.
         }
+        // Publish the result and terminal state together, after all asynchronous work.
+        if (job.controller.signal.aborted) {
+          job.state = "cancelled";
+          job.message = "Project scan cancelled. No repair can be certified.";
+          job.finishedAt = new Date().toISOString();
+          return;
+        }
+        job.project = validated;
+        job.manifestPath = manifestPath;
+        job.projectConfigUrl = `/api/project/${job.id}/manifest`;
+        job.reportDirectory = reportDirectory;
+        job.acceptReady = options.runProjectAccept !== undefined && validated.acceptReady;
+        if (handoffUrl !== undefined) job.projectHandoffUrl = handoffUrl;
         job.state = validated.status === "INCONCLUSIVE" ? "partial" : "completed";
         job.message = validated.status === "FINDINGS"
           ? "Verified original issues were found. Inspect the affected routes, repair the app, then independently accept the original evidence."
@@ -1700,7 +1725,7 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         controller: new AbortController(),
         state: "running", startedAt: new Date().toISOString(),
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       // Keep bounded memory; previous reports remain on disk but cease being shared here.
       while (jobs.size > 10) {
@@ -1708,7 +1733,7 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runJob(job, request);
+      track(runJob(job, request));
       json(res, 202, presentJob(job));
       return;
     }
@@ -1725,14 +1750,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         recordVideo: false, controller: new AbortController(),
         state: "running", startedAt: new Date().toISOString(),
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runQaJob(job, request);
+      track(runQaJob(job, request));
       json(res, 202, presentJob(job));
       return;
     }
@@ -1758,14 +1783,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         recordVideo: false, controller: new AbortController(), routeHealthRequest: request,
         startedAt: new Date().toISOString(), state: "running",
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runRouteHealthCaptureJob(job, request);
+      track(runRouteHealthCaptureJob(job, request));
       json(res, 202, presentJob(job));
       return;
     }
@@ -1792,14 +1817,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         controller: new AbortController(), state: "running", startedAt: new Date().toISOString(),
         spaRouteHealthRequest: request,
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runSpaRouteHealthCaptureJob(job, request);
+      track(runSpaRouteHealthCaptureJob(job, request));
       json(res, 202, presentJob(job));
       return;
     }
@@ -1826,14 +1851,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         controller: new AbortController(), state: "running", startedAt: new Date().toISOString(),
         bootHealthRequest: request,
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runBootHealthCaptureJob(job, request);
+      track(runBootHealthCaptureJob(job, request));
       json(res, 202, presentJob(job));
       return;
     }
@@ -1893,7 +1918,10 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
               : "The project journey setup could not be validated.";
         throw new RequestError(422, `${detail} No browser scan was started.`);
       }
-      if (scanActive()) throw new RequestError(409, "An audit is already running.");
+      if (scanActive()) {
+        await unlink(prepared.manifestPath).catch(() => undefined);
+        throw new RequestError(409, "An audit is already running.");
+      }
       let manifestSha256: string;
       try {
         const bytes = await readFile(prepared.manifestPath);
@@ -1909,14 +1937,19 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         state: "running", startedAt: new Date().toISOString(),
         message: "Scanning the explicitly configured project routes with bounded browser coverage.",
       };
-      current = job;
+      try {
+        admit(job);
+      } catch (error) {
+        await unlink(prepared.manifestPath).catch(() => undefined);
+        throw error;
+      }
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runProjectJob(job, prepared.manifestPath);
+      track(runProjectJob(job, prepared.manifestPath));
       json(res, 202, presentJob(job));
       return;
     }
@@ -1945,14 +1978,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         state: "running", startedAt: new Date().toISOString(),
         message: "Independently replaying original issues, then checking all configured routes for new VERIFIED failures.",
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runProjectAcceptJob(job, source);
+      track(runProjectAcceptJob(job, source));
       json(res, 202, presentJob(job));
       return;
     }
@@ -1998,14 +2031,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         state: "running", startedAt: new Date().toISOString(),
         message: "Independently verifying original issues and performing a fresh regression QA run.",
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runQaAcceptJob(job, source);
+      track(runQaAcceptJob(job, source));
       json(res, 202, presentJob(job));
       return;
     }
@@ -2052,14 +2085,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         startedAt: new Date().toISOString(), state: "running",
         message: "Independently checking the original route repair and fresh QA, with a final post-regression recheck.",
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runRouteHealthAcceptJob(job, source, source.routeHealthRequest);
+      track(runRouteHealthAcceptJob(job, source, source.routeHealthRequest));
       json(res, 202, presentJob(job));
       return;
     }
@@ -2106,14 +2139,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         spaRouteHealthOriginalId: source.id,
         message: "Comparing the authored SPA destination in fresh Chromium, performing source-bound QA, then checking content again after QA.",
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runSpaRouteHealthAcceptJob(job, source, source.spaRouteHealthRequest);
+      track(runSpaRouteHealthAcceptJob(job, source, source.spaRouteHealthRequest));
       json(res, 202, presentJob(job));
       return;
     }
@@ -2160,14 +2193,14 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         bootHealthOriginalId: source.id,
         message: "Revisiting the exact authored initial page in fresh Chromium, running independent QA, then checking it again.",
       };
-      current = job;
+      admit(job);
       jobs.set(job.id, job);
       while (jobs.size > 10) {
         const oldest = jobs.keys().next().value;
         if (oldest === undefined) break;
         jobs.delete(oldest);
       }
-      void runBootHealthAcceptJob(job, source, source.bootHealthRequest);
+      track(runBootHealthAcceptJob(job, source, source.bootHealthRequest));
       json(res, 202, presentJob(job));
       return;
     }
@@ -2199,6 +2232,7 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
   host = `127.0.0.1:${address.port}`;
   origin = `http://${host}`;
   const handleShutdown = (): void => {
+    shuttingDown = true;
     if (current?.state === "running" || current?.state === "cancelling") current.controller.abort();
   };
   options.signal?.addEventListener("abort", handleShutdown, { once: true });
@@ -2212,6 +2246,7 @@ export async function serveLocalUi(options: LocalUiOptions): Promise<LocalUiServ
         server.close((error) => error === undefined ? resolveClose() : rejectClose(error));
         server.closeAllConnections();
       });
+      await activeJob;
     },
   };
 }

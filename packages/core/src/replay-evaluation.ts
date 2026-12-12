@@ -1,10 +1,13 @@
-import type { FocusTarget, StateSnapshot, UiNodeSnapshot } from "@tvdoctor/protocol";
+import type { StateSnapshot, UiNodeSnapshot } from "@tvdoctor/protocol";
 
 import type {
   ReplayElementSelector,
   ReplayElementStateAssertion,
   ReplayElementStateExpectation,
   ReplayModalOpenIdentity,
+  ModalReplayIdentity,
+  ModalReplayControlWitness,
+  ModalReplayWitness,
 } from "./replay-contracts.js";
 
 export interface PredicateEvaluation {
@@ -12,27 +15,7 @@ export interface PredicateEvaluation {
   readonly detail: string;
 }
 
-function focusTargetMatches(target: FocusTarget, label: string): boolean {
-  if (target.stableId !== undefined && target.stableId.trim().length > 0) return target.stableId === label;
-  if (target.name !== undefined && target.name.trim().length > 0) return target.name === label;
-  return target.role === label;
-}
-
-export function evaluateFocus(snapshot: StateSnapshot, expected: string | null): PredicateEvaluation {
-  if (snapshot.focusedElement.status === "unavailable") {
-    return { status: "unobservable", detail: `Focus is unavailable: ${snapshot.focusedElement.reason}` };
-  }
-  const actual = snapshot.focusedElement.value;
-  if (expected === null) {
-    return actual === null
-      ? { status: "match", detail: "No focus target was observed, as asserted." }
-      : { status: "mismatch", detail: "A focus target was observed where none was asserted." };
-  }
-  if (actual === null) return { status: "mismatch", detail: `Expected focus on ${expected}, but no focus target was observed.` };
-  return focusTargetMatches(actual, expected)
-    ? { status: "match", detail: `Focus matched ${expected}.` }
-    : { status: "mismatch", detail: `Focus did not match ${expected}.` };
-}
+export { evaluateFocus } from "./replay-focus-predicate.js";
 
 function flattenUiTree(roots: readonly UiNodeSnapshot[]): readonly UiNodeSnapshot[] {
   const flattened: UiNodeSnapshot[] = [];
@@ -104,92 +87,107 @@ function visibleModal(node: UiNodeSnapshot): boolean {
     && (node.role === "dialog" || node.role === "alertdialog");
 }
 
-/**
- * ID-less dialogs must have one unambiguous, accessible source and modal.
- * Never treat a missing ID as a wildcard for a partially identified source.
- */
-function idlessModalCheckpoint(
-  snapshot: StateSnapshot,
-  sourceElement: string | null,
-  expectedModal: string | null,
-): { readonly modal: UiNodeSnapshot; readonly source: UiNodeSnapshot } | null {
-  if (!hasCompleteUiTree(snapshot) || snapshot.uiTree.status !== "available"
-    || snapshot.location.status !== "available"
-    || snapshot.focusedElement.status !== "available"
-    || sourceElement === null || expectedModal === null) return null;
-  const focus = snapshot.focusedElement.value;
-  if (focus === null || stableIdentity(focus)
-    || typeof focus.role !== "string" || !focus.role.trim()
-    || typeof focus.name !== "string" || !focus.name.trim()
-    || focus.name !== sourceElement) return null;
-  const nodes = flattenUiTree(snapshot.uiTree.value);
-  const modals = nodes.filter(visibleModal);
-  const focused = nodes.filter((node) => node.focused === true);
-  const sources = nodes.filter((node) => node.role === focus.role && node.name === focus.name);
-  const modal = modals[0];
-  const source = sources[0];
-  if (modals.length !== 1 || sources.length !== 1 || focused.length !== 1
-    || modal === undefined || source === undefined || focused[0] !== source
-    || stableIdentity(modal) || stableIdentity(source)
-    || !namedIdentity(modal) || modal.name !== expectedModal
-    || source.visible !== true || source.enabled !== true || source.focusable !== true
-    || !containsNode(modal, source)) return null;
-  return { modal, source };
+function identityTuple(node: UiNodeSnapshot): ModalReplayIdentity {
+  return [node.stableId, node.role, node.name];
 }
 
-/** Require exact IDs, or an unambiguous wholly ID-less semantic checkpoint, before Tab. */
+function identityMatches(node: UiNodeSnapshot, tuple: ModalReplayIdentity): boolean {
+  return node.stableId === tuple[0] && node.role === tuple[1] && node.name === tuple[2];
+}
+
+function uniqueIdentity(nodes: readonly UiNodeSnapshot[], node: UiNodeSnapshot): boolean {
+  return (stableIdentity(node)
+    ? nodes.filter((candidate) => candidate.stableId === node.stableId)
+    : namedIdentity(node)
+      ? nodes.filter((candidate) => candidate.role === node.role && candidate.name === node.name)
+      : []).length === 1;
+}
+
+function ancestryOf(roots: readonly UiNodeSnapshot[], target: UiNodeSnapshot): readonly UiNodeSnapshot[] | null {
+  const pending = roots.map((node) => ({ node, ancestors: [] as readonly UiNodeSnapshot[] }));
+  const visited = new Set<UiNodeSnapshot>();
+  let result: readonly UiNodeSnapshot[] | null = null;
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current === undefined || visited.has(current.node)) return null;
+    visited.add(current.node);
+    if (current.node === target) result = current.ancestors;
+    for (const node of current.node.children) {
+      pending.push({ node, ancestors: [...current.ancestors, current.node] });
+    }
+  }
+  return result;
+}
+
+function modalCheckpoint(snapshot: StateSnapshot, sourceLabel: string | null, modalLabel: string | null):
+  { readonly modal: UiNodeSnapshot; readonly source: UiNodeSnapshot; readonly witness: ModalReplayWitness } | null {
+  if (!hasCompleteUiTree(snapshot) || snapshot.uiTree.status !== "available"
+    || snapshot.location.status !== "available" || snapshot.focusedElement.status !== "available"
+    || sourceLabel === null || modalLabel === null) return null;
+  const focus = snapshot.focusedElement.value;
+  if (focus === null) return null;
+  const nodes = flattenUiTree(snapshot.uiTree.value);
+  const sources = nodes.filter((node) => node.focused === true);
+  const modals = nodes.filter(visibleModal);
+  const source = sources[0];
+  const modal = modals[0];
+  if (sources.length !== 1 || modals.length !== 1 || source === undefined || modal === undefined
+    || !uniqueIdentity(nodes, source) || !uniqueIdentity(nodes, modal)
+    || !namedIdentity(source) || !namedIdentity(modal)
+    || (stableIdentity(source) ? source.stableId : source.name) !== sourceLabel
+    || (stableIdentity(modal) ? modal.stableId : modal.name) !== modalLabel
+    || (focus.stableId ?? null) !== source.stableId
+    || (focus.role !== undefined && focus.role !== source.role)
+    || (focus.name !== undefined && focus.name !== source.name)
+    || (!stableIdentity(source) && (focus.role !== source.role || focus.name !== source.name))
+    || source.visible !== true || source.enabled !== true || source.focusable !== true) return null;
+  const path = ancestryOf(snapshot.uiTree.value, source);
+  if (path === null || !path.includes(modal)) return null;
+  const ancestors = path.filter((node) => stableIdentity(node) || namedIdentity(node));
+  const originalControls = collectOriginalControls(modal, nodes);
+  if (ancestors.some((node) => !uniqueIdentity(nodes, node))
+    || originalControls === null || !retainedModalControls(modal, modal, true)) return null;
+  return { modal, source, witness: { route: snapshot.location.value,
+    modal: identityTuple(modal), source: identityTuple(source), ancestors: ancestors.map(identityTuple),
+    originalControls } };
+}
+
+/** Generate provenance only from the caller's sealed original before snapshot. */
+export function createModalReplayWitness(
+  snapshot: StateSnapshot, sourceLabel: string | null, modalLabel: string | null,
+): ModalReplayWitness | null {
+  return modalCheckpoint(snapshot, sourceLabel, modalLabel)?.witness ?? null;
+}
+
 export function evaluateKeyboardModalCheckpoint(
   snapshot: StateSnapshot,
   sourceElement: string | null,
   expectedModal: string | null,
+  originalWitness?: ModalReplayWitness,
 ): PredicateEvaluation {
-  if (!hasCompleteUiTree(snapshot)
-    || snapshot.uiTree.status !== "available"
-    || snapshot.location.status !== "available"
-    || snapshot.focusedElement.status !== "available"
-    || sourceElement === null || expectedModal === null) {
-    return { status: "unobservable", detail: "The modal source checkpoint lacks a complete tree, route or exact source identity." };
+  const current = modalCheckpoint(snapshot, sourceElement, expectedModal);
+  if (current === null) return { status: "unobservable", detail: "Modal source identity is incomplete, ambiguous or changed." };
+  if (originalWitness !== undefined && (!sameModalWitness(current.witness, originalWitness)
+    || !retainsOriginalControls(current.witness.originalControls, originalWitness.originalControls))) {
+    return { status: "mismatch", detail: "The original modal source witness changed." };
   }
-  const focus = snapshot.focusedElement.value;
-  if (focus === null) {
-    return { status: "unobservable", detail: "The original keyboard source has no focus identity." };
-  }
-  if (!stableIdentity(focus)) {
-    const semantic = idlessModalCheckpoint(snapshot, sourceElement, expectedModal);
-    if (semantic === null || !retainedModalControls(semantic.modal, semantic.modal, true)) {
-      return { status: "unobservable", detail: "The ID-less modal source lacks unique, complete semantic identity." };
-    }
-    return { status: "match", detail: "Unique named ID-less modal and focused source were observed in a complete tree." };
-  }
-  const nodes = flattenUiTree(snapshot.uiTree.value);
-  const sourceNodes = nodes.filter((node) => node.stableId === focus.stableId);
-  const modalNodes = nodes.filter(visibleModal);
-  if (sourceNodes.length !== 1 || modalNodes.length !== 1) {
-    return { status: "unobservable", detail: "The original focus or modal is not unique in the complete UI tree." };
-  }
-  const source = sourceNodes[0];
-  const modal = modalNodes[0];
-  if (source === undefined || modal === undefined
-    || source.focused !== true || source.visible !== true || source.enabled !== true
-    || source.focusable !== true
-    || !stableIdentity(modal)
-    || typeof modal.name !== "string" || modal.name.trim().length === 0
-    || nodes.filter((node) => node.focused === true).length !== 1) {
-    return { status: "unobservable", detail: "The original focus or modal has insufficient trustworthy identity." };
-  }
-  if (focus.role !== undefined && focus.role !== source.role
-    || focus.name !== undefined && focus.name !== source.name) {
-    return { status: "unobservable", detail: "The focused target conflicts with its unique UI-tree node." };
-  }
-  if (focus.stableId !== sourceElement
-    || modal.stableId !== expectedModal
-    || !containsNode(modal, source)) {
-    return { status: "mismatch", detail: "The exact original keyboard source or modal checkpoint changed." };
-  }
-  return { status: "match", detail: "Exact original modal and focused source were observed in a complete tree." };
+  return { status: "match", detail: "Unique modal and focused source matched the complete checkpoint." };
+}
+
+function sameModalWitness(left: ModalReplayWitness, right: ModalReplayWitness): boolean {
+  const same = (a: ModalReplayIdentity, b: ModalReplayIdentity): boolean =>
+    a.length === b.length && a.every((value, index) => value === b[index]);
+  return left.route === right.route && same(left.modal, right.modal) && same(left.source, right.source)
+    && left.ancestors.length === right.ancestors.length
+    && left.ancestors.every((entry, index) => {
+      const other = right.ancestors[index];
+      return other !== undefined && same(entry, other);
+    });
 }
 
 interface ModalControlIdentity {
+  readonly identity: ModalReplayIdentity;
+  readonly ancestorIdentities: readonly ModalReplayIdentity[];
   readonly key: string;
   readonly semanticKey: string;
   readonly role: string;
@@ -216,13 +214,14 @@ function modalControlIdentities(
 ): readonly ModalControlIdentity[] | null {
   const controls: ModalControlIdentity[] = [];
   let focusableCount = 0;
-  const pending: { readonly node: UiNodeSnapshot; readonly ancestry: readonly string[] }[] =
-    modal.children.map((node) => ({ node, ancestry: [] }));
+  const pending: { readonly node: UiNodeSnapshot; readonly ancestry: readonly string[];
+    readonly ancestorIdentities: readonly ModalReplayIdentity[] }[] =
+    modal.children.map((node) => ({ node, ancestry: [], ancestorIdentities: [] }));
   const visited = new Set<UiNodeSnapshot>();
   while (pending.length > 0) {
     const current = pending.pop();
     if (current === undefined) break;
-    const { node, ancestry } = current;
+    const { node, ancestry, ancestorIdentities } = current;
     if (visited.has(node) || visited.size >= MAX_MODAL_IDENTITY_NODES) return null;
     visited.add(node);
     const originalFocusable = node.focusable === true && node.visible === true && node.enabled === true;
@@ -240,6 +239,7 @@ function modalControlIdentities(
     const name = typeof node.name === "string" && node.name.trim().length > 0 ? node.name : null;
     if (id !== null || (role !== null && name !== null)) {
       controls.push({
+        identity: identityTuple(node), ancestorIdentities,
         key: id !== null ? `id:${id}` : `name:${JSON.stringify([role, name])}`,
         semanticKey: JSON.stringify([id, role, name]),
         role: role ?? "",
@@ -250,13 +250,66 @@ function modalControlIdentities(
     }
     // Named accessible ancestors are stable semantic structure; anonymous
     // layout wrappers and their changing text are intentionally ignored.
-    const ancestor = role !== null && name !== null
+    const ancestor = id !== null || (role !== null && name !== null)
       ? JSON.stringify([id, role, name]) : null;
     const nextAncestry = ancestor === null ? ancestry : [...ancestry, ancestor];
     if (nextAncestry.length > MAX_MODAL_SEMANTIC_DEPTH) return null;
-    for (const child of node.children) pending.push({ node: child, ancestry: nextAncestry });
+    const nextIdentities = ancestor === null ? ancestorIdentities : [...ancestorIdentities, identityTuple(node)];
+    for (const child of node.children) pending.push({ node: child, ancestry: nextAncestry, ancestorIdentities: nextIdentities });
   }
   return controls;
+}
+
+function tupleEqual(left: ModalReplayIdentity, right: ModalReplayIdentity): boolean {
+  return left[0] === right[0] && left[1] === right[1] && left[2] === right[2];
+}
+
+function uniqueTuple(nodes: readonly UiNodeSnapshot[], tuple: ModalReplayIdentity): boolean {
+  const matches = nodes.filter((node) => tuple[0] !== null
+    ? node.stableId === tuple[0] : node.role === tuple[1] && node.name === tuple[2]);
+  return matches.length === 1 && matches[0] !== undefined && identityMatches(matches[0], tuple);
+}
+
+function collectOriginalControls(
+  modal: UiNodeSnapshot, nodes: readonly UiNodeSnapshot[],
+): readonly ModalReplayControlWitness[] | null {
+  const controls = modalControlIdentities(modal, true);
+  if (controls === null) return null;
+  const eligible = controls.filter((entry) => entry.originalFocusable);
+  if (eligible.length === 0 || eligible.some((entry) =>
+    !uniqueTuple(nodes, entry.identity) || entry.ancestorIdentities.some((ancestor) => !uniqueTuple(nodes, ancestor)))) return null;
+  return eligible.map((entry) => ({ identity: entry.identity, ancestors: entry.ancestorIdentities }));
+}
+
+function retainsOriginalControls(
+  current: readonly ModalReplayControlWitness[] | undefined,
+  original: readonly ModalReplayControlWitness[] | undefined,
+): boolean {
+  if (current === undefined || original === undefined || original.length === 0
+    || original.length > MAX_MODAL_FOCUSABLE_CONTROLS) return false;
+  return original.every((entry) => {
+    const matches = current.filter((candidate) => tupleEqual(candidate.identity, entry.identity));
+    const match = matches[0];
+    return matches.length === 1 && match !== undefined
+      && match.ancestors.length === entry.ancestors.length
+      && match.ancestors.every((ancestor, index) => {
+        const expected = entry.ancestors[index];
+        return expected !== undefined && tupleEqual(ancestor, expected);
+      });
+  });
+}
+
+function retainsObservedControls(
+  modal: UiNodeSnapshot, nodes: readonly UiNodeSnapshot[],
+  original: readonly ModalReplayControlWitness[] | undefined,
+): boolean {
+  const controls = modalControlIdentities(modal, false);
+  if (controls === null || original === undefined) return false;
+  const eligible = controls.filter((entry) => entry.originalFocusable)
+    .map((entry) => ({ identity: entry.identity, ancestors: entry.ancestorIdentities }));
+  return retainsOriginalControls(eligible, original)
+    && original.every((entry) => uniqueTuple(nodes, entry.identity)
+      && entry.ancestors.every((ancestor) => uniqueTuple(nodes, ancestor)));
 }
 
 function retainedModalControls(
@@ -287,91 +340,33 @@ function retainedModalControls(
   return true;
 }
 
-function retainedIdlessModalSource(
-  checkpoint: StateSnapshot,
-  observed: StateSnapshot,
-  sourceName: string,
-  modalName: string,
-): PredicateEvaluation {
-  const original = idlessModalCheckpoint(checkpoint, sourceName, modalName);
-  if (original === null || observed.uiTree.status !== "available") {
-    return { status: "unobservable", detail: "The ID-less source checkpoint is ambiguous or unavailable." };
-  }
-  const latest = flattenUiTree(observed.uiTree.value);
-  const visibleModals = latest.filter(visibleModal);
-  const modal = visibleModals[0];
-  const matches = latest.filter((node) => node.role === original.source.role
-    && node.name === original.source.name);
-  const source = matches[0];
-  if (visibleModals.length !== 1 || modal === undefined
-    || modal.role !== original.modal.role || modal.name !== original.modal.name
-    || stableIdentity(modal)
-    || matches.length !== 1 || source === undefined || stableIdentity(source)
-    || source.visible !== true || source.enabled !== true || source.focusable !== true
-    || !containsNode(modal, source)
-    || !retainedModalControls(original.modal, modal, true)) {
-    return { status: "unobservable", detail: "The ID-less modal, source or original focusable subtree changed." };
-  }
-  return { status: "match", detail: "The unique original ID-less modal and source retained semantic hierarchy." };
-}
-
-/**
- * Stable modal IDs alone cannot rule out replacing a dialog with an unrelated
- * modal. The original source control must also survive inside that same modal,
- * with its original accessible identity. It need not remain focused after Tab.
- */
 export function evaluateRetainedKeyboardSource(
   checkpoint: StateSnapshot,
   observed: StateSnapshot,
   sourceId: string | null,
   modalId: string | null,
 ): PredicateEvaluation {
-  if (sourceId === null || modalId === null || !hasCompleteUiTree(checkpoint)
-    || !hasCompleteUiTree(observed) || checkpoint.uiTree.status !== "available"
-    || observed.uiTree.status !== "available") {
-    return { status: "unobservable", detail: "The original modal source cannot be compared across complete UI trees." };
-  }
-  // The original focus witness determines which *entire* identity mode is
-  // allowed. A partial ID/semantic mismatch cannot downgrade ID requirements.
-  const focus = checkpoint.focusedElement.status === "available"
-    ? checkpoint.focusedElement.value : null;
-  if (focus !== null && !stableIdentity(focus)) {
-    return retainedIdlessModalSource(checkpoint, observed, sourceId, modalId);
-  }
-  const initial = flattenUiTree(checkpoint.uiTree.value);
-  const latest = flattenUiTree(observed.uiTree.value);
-  const originalSources = initial.filter((node) => node.stableId === sourceId);
-  const currentSources = latest.filter((node) => node.stableId === sourceId);
-  const originalModals = initial.filter((node) => node.stableId === modalId
-    && node.modal === true && node.visible === true
-    && (node.role === "dialog" || node.role === "alertdialog"));
-  const currentModals = latest.filter((node) => node.stableId === modalId
-    && node.modal === true && node.visible === true
-    && (node.role === "dialog" || node.role === "alertdialog"));
-  if (originalSources.length !== 1 || currentSources.length !== 1
-    || originalModals.length !== 1 || currentModals.length !== 1
-    || latest.filter((node) => node.visible && node.modal
-      && (node.role === "dialog" || node.role === "alertdialog")).length !== 1) {
-    return { status: "unobservable", detail: "The original source or retained modal disappeared or became ambiguous." };
-  }
-  const before = originalSources[0];
-  const after = currentSources[0];
-  const originalModal = originalModals[0];
-  const modal = currentModals[0];
-  if (before === undefined || after === undefined || modal === undefined || originalModal === undefined
-    || typeof before.role !== "string" || typeof before.name !== "string"
-    || !before.name.trim() || typeof after.role !== "string" || typeof after.name !== "string"
-    || before.role !== after.role || before.name !== after.name
-    || before.visible !== after.visible || before.enabled !== after.enabled
-    || before.focusable !== after.focusable || after.focusable !== true
-    || typeof originalModal.name !== "string" || !originalModal.name.trim()
-    || modal.role !== originalModal.role || modal.name !== originalModal.name
-    || !containsNode(originalModal, before)
-    || !containsNode(modal, after)
-    || !retainedModalControls(originalModal, modal)) {
-    return { status: "unobservable", detail: "The modal or its source changed accessible identity or containment." };
-  }
-  return { status: "match", detail: "The exact original source remained in the original modal." };
+  const original = modalCheckpoint(checkpoint, sourceId, modalId);
+  const unavailable: PredicateEvaluation = { status: "unobservable", detail: "Original modal, source, route or ancestry could not be retained." };
+  if (original === null || !hasCompleteUiTree(observed) || observed.uiTree.status !== "available"
+    || observed.location.status !== "available" || observed.location.value !== original.witness.route) return unavailable;
+  const nodes = flattenUiTree(observed.uiTree.value);
+  const modals = nodes.filter(visibleModal);
+  const modal = modals[0];
+  const source = nodes.find((node) => identityMatches(node, original.witness.source));
+  if (modals.length !== 1 || modal === undefined || source === undefined
+    || !identityMatches(modal, original.witness.modal)
+    || !uniqueIdentity(nodes, modal) || !uniqueIdentity(nodes, source)
+    || source.visible !== true || source.enabled !== true || source.focusable !== true
+    || !retainedModalControls(original.modal, modal, true)
+    || !retainsObservedControls(modal, nodes, original.witness.originalControls)) return unavailable;
+  const path = ancestryOf(observed.uiTree.value, source);
+  if (path === null || !path.includes(modal)) return unavailable;
+  const ancestors = path.filter((node) => stableIdentity(node) || namedIdentity(node));
+  if (ancestors.some((node) => !uniqueIdentity(nodes, node))
+    || !sameModalWitness(original.witness, { route: observed.location.value,
+      modal: identityTuple(modal), source: identityTuple(source), ancestors: ancestors.map(identityTuple) })) return unavailable;
+  return { status: "match", detail: "Original modal and source retained their identity and ancestry." };
 }
 
 /** A modal-open fix starts with a unique *opener*; the modal is not yet present. */
@@ -596,14 +591,14 @@ function evaluateElementState(
       ? nodes.filter((candidate) => candidate.stableId === focusedTarget.stableId)
       : typeof focusedTarget.role === "string" && focusedTarget.role.trim().length > 0
         && typeof focusedTarget.name === "string" && focusedTarget.name.trim().length > 0
-        ? nodes.filter((candidate) => !stableIdentity(candidate)
-          && candidate.role === focusedTarget.role && candidate.name === focusedTarget.name)
+        ? nodes.filter((candidate) => candidate.role === focusedTarget.role && candidate.name === focusedTarget.name)
         : [];
     if (matchingFocusNodes.length !== 1) {
       return { status: "unobservable", detail: "The focused element could not be uniquely matched in the complete UI tree." };
     }
     const focusedNode = matchingFocusNodes[0];
-    if (focusedNode === undefined || focusedNode.focused !== true) {
+    if (focusedNode === undefined || focusedNode.focused !== true
+      || (focusedTarget.stableId ?? null) !== focusedNode.stableId) {
       return { status: "unobservable", detail: "The focused element identity conflicts with its UI-tree focus state." };
     }
     if (focusedNode.visible !== true || focusedNode.enabled !== true || focusedNode.focusable !== true) {

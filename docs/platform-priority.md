@@ -1,12 +1,12 @@
 # Platform priority
 
-TVDoctor v1 is focused on automatic remote-navigation failure discovery. A new
+UIProof v1 is focused on automatic remote-navigation failure discovery. A new
 platform is useful only if it can preserve that promise with deterministic input,
 observable focus/state, bounded restoration, and honest coverage accounting.
 
-TVDoctor will choose its next device driver from evidence of real use rather
+UIProof will choose its next device driver from evidence of real use rather
 than estimated market share alone. Teams can open a
-[platform request](https://github.com/Ticklect/tvdoctor/issues/new?template=platform-request.yml)
+[platform request](https://github.com/Ticklect/UIProof/issues/new?template=platform-request.yml)
 for Fire TV, Roku, Samsung Tizen, LG webOS, Apple tvOS, or additional Android
 and Google TV hardware.
 
@@ -27,7 +27,7 @@ The qualification boundaries for those future adapters are recorded in the
 Requests are compared using four public signals:
 
 1. distinct teams with a current or planned TV application;
-2. repeated workflows that TVDoctor can observe safely and deterministically;
+2. repeated workflows that UIProof can observe safely and deterministically;
 3. platform and OS-version overlap between requests;
 4. access to real devices and a redistributable fixture for a repeatable gate.
 

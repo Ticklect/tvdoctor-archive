@@ -1,6 +1,6 @@
-# TVDoctor sample report
+# UIProof sample report
 
-This is a sanitized excerpt from the packaged `tvdoctor demo` fixture. Northstar
+This is a sanitized excerpt from the packaged `uiproof demo` fixture. Northstar
 is deliberately broken so a new user can see a complete audit and deterministic
 replay before testing their own application. This is controlled fixture evidence,
 not a compatibility or accuracy claim for production TV applications.
@@ -30,11 +30,11 @@ screenshots, and the portable replay.
 
 ## Reproduce it locally
 
-After installing TVDoctor and its matched Chromium runtime:
+After installing UIProof and its matched Chromium runtime:
 
 ```sh
-tvdoctor setup
-tvdoctor demo
+uiproof setup
+uiproof demo
 ```
 
 The demo starts a loopback-only packaged fixture, runs the real quick navigation

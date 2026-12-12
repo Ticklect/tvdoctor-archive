@@ -11,25 +11,15 @@ import {
 import {
   isSafeTerminalArgument,
   safeDisplayUrl,
+  safeTarget,
+  sanitiseErrorFirstLine,
   sanitizeTerminalText,
 } from "./terminal.js";
 import { defaultOutputDirectory } from "./product-output.js";
 import { reconcileCiBaselineExports } from "./ci-baseline-exports.js";
-import { exportPlaywrightTest } from "./playwright-test-export.js";
-import { runSiteCommand, SITE_HELP_TEXT } from "./site-scan.js";
-import { runProjectCheck } from "./project-check.js";
-import { runProjectVerify } from "./project-verify.js";
-import { runProjectAccept } from "./project-accept.js";
-import { runFirstRunHandoffCli } from "./first-run-handoff.js";
-import { renderAgentRepairBrief } from "./agent-repair-brief.js";
-import { runQaWorkflow } from "./qa-workflow.js";
-import { runQaVerify } from "./qa-verify.js";
-import { runQaAccept } from "./qa-accept.js";
-import { runResponsiveCommand, RESPONSIVE_HELP_TEXT } from "./responsive-command.js";
 import type { StartTerminal } from "./interactive.js";
 import type { VerifyWorkflowRequest, VerifyWorkflowResult } from "./node-verify-workflow.js";
 import type { ReportTriage } from "./node-triage.js";
-import { runGuidedStart } from "./start.js";
 import type {
   AndroidBuildToolsPreflightResult,
   AndroidObserverPreflightResult,
@@ -40,10 +30,11 @@ import type {
 } from "./android-product.js";
 import { CLI_VERSION } from "./version.js";
 import { PRIVACY_TEXT } from "./privacy.js";
-import { REMOTE_KEYS, type RemoteKey } from "@tvdoctor/protocol";
+import { isRemoteKey, type RemoteKey } from "@tvdoctor/protocol";
 import {
   MAX_EXPLORATION_BUDGETS,
   type ExplorationBudgets,
+  type ExplorationRestorationMode,
   type ExplorationTerminationReason,
 } from "@tvdoctor/core";
 import {
@@ -51,6 +42,62 @@ import {
   issueViolatesPolicy,
   type CiFailureThreshold,
 } from "@tvdoctor/reporters";
+
+import {
+  HELP_TEXT,
+  VERIFY_FIX_HELP_TEXT,
+  CHECK_HELP_TEXT,
+  QA_HELP_TEXT,
+  QA_VERIFY_HELP_TEXT,
+  QA_ACCEPT_HELP_TEXT,
+  FINDINGS_HELP_TEXT,
+  PROJECT_HELP_TEXT,
+  PROJECT_VERIFY_HELP_TEXT,
+  PROJECT_ACCEPT_HELP_TEXT,
+  HANDOFF_HELP_TEXT,
+  TEST_HELP_TEXT,
+  SCAN_HELP_TEXT,
+  DEMO_HELP_TEXT,
+  CI_HELP_TEXT,
+  BASELINE_HELP_TEXT,
+  DOCTOR_HELP_TEXT,
+  SETUP_HELP_TEXT,
+  START_HELP_TEXT,
+  REPLAY_HELP_TEXT,
+  EXPORT_TEST_HELP_TEXT,
+  PRIVACY_HELP_TEXT,
+  ACCESSIBILITY_HELP_TEXT,
+  SITE_HELP_TEXT,
+  RESPONSIVE_HELP_TEXT,
+} from "./cli-help.js";
+
+export {
+  HELP_TEXT,
+  VERIFY_FIX_HELP_TEXT,
+  CHECK_HELP_TEXT,
+  QA_HELP_TEXT,
+  QA_VERIFY_HELP_TEXT,
+  QA_ACCEPT_HELP_TEXT,
+  FINDINGS_HELP_TEXT,
+  PROJECT_HELP_TEXT,
+  PROJECT_VERIFY_HELP_TEXT,
+  PROJECT_ACCEPT_HELP_TEXT,
+  HANDOFF_HELP_TEXT,
+  TEST_HELP_TEXT,
+  SCAN_HELP_TEXT,
+  DEMO_HELP_TEXT,
+  CI_HELP_TEXT,
+  BASELINE_HELP_TEXT,
+  DOCTOR_HELP_TEXT,
+  SETUP_HELP_TEXT,
+  START_HELP_TEXT,
+  REPLAY_HELP_TEXT,
+  EXPORT_TEST_HELP_TEXT,
+  PRIVACY_HELP_TEXT,
+  ACCESSIBILITY_HELP_TEXT,
+  SITE_HELP_TEXT,
+  RESPONSIVE_HELP_TEXT,
+};
 
 export const EXIT_CODES = {
   success: 0,
@@ -100,6 +147,8 @@ export interface TestCommandRequest {
   readonly maxDurationMs?: number;
   /** Explicit navigation traversal ceilings; unrelated diagnostic packs keep their budgets. */
   readonly navigationBudgets?: Partial<ExplorationBudgets>;
+  /** Per-scan override for an explicitly selected verified web restoration mode. */
+  readonly navigationRestoration?: ExplorationRestorationMode;
   /** Preserve individually reachable carousel/list cells during navigation. */
   readonly disableRepetitionCompression?: boolean;
   /** Local Northstar fixture only: permit selecting its two harmless profile buttons. */
@@ -114,6 +163,8 @@ export interface TestCommandRequest {
   readonly journeyPath?: string;
   /** Internal project-check contract: never attribute evidence to a redirected route. */
   readonly requireTargetRoute?: boolean;
+  /** Internal verification contract: require the sealed terminal journey route and marker. */
+  readonly requirePreparedJourneyRoute?: boolean;
   /** Private, developer-authored positive protected-content assertion. Never print its name. */
   readonly authReady?: { readonly role: "heading" | "region" | "button"; readonly name: string };
   /** Trusted local source tree used only for exact, bounded source correlation exports. */
@@ -216,7 +267,7 @@ export interface DemoCommandResult {
 export interface CliOperations {
   replayIssue(request: ReplayCommandRequest): Promise<ReplayCommandResult>;
   verifyOriginalFinding?(request: VerifyWorkflowRequest): Promise<VerifyWorkflowResult>;
-  inspectReport?(reportPath: string): Promise<ReportTriage>;
+  inspectReport?(reportPath: string, options?: { readonly maxFindings?: number }): Promise<ReportTriage>;
   runDemo?(request: DemoCommandRequest): Promise<DemoCommandResult>;
   testTarget?(request: TestCommandRequest): Promise<TestCommandResult>;
   detectWebsiteStartup?(target: string): Promise<WebsiteStartupDetection>;
@@ -274,253 +325,6 @@ export interface RuntimeProbeResult {
   readonly capabilities: readonly string[];
 }
 
-export const HELP_TEXT = `TVDoctor — UI debugging for coding agents
-
-Connect your agent to the local stdio server to scan, inspect evidence, and
-independently verify supported fixes after it changes application code.
-
-  Package binary   tvdoctor-mcp
-  Source checkout  node packages/cli/dist/mcp-bin.js
-
-Usage:
-  tvdoctor demo [--output PATH]
-  tvdoctor ui [--port PORT]
-  tvdoctor start
-  tvdoctor qa URL [--output NEW_DIRECTORY] [--json] [--mode quick|standard|deep] [--no-interactions]
-  tvdoctor qa --config PATH --authorized [--output NEW_DIRECTORY] [--json]
-  tvdoctor qa-verify --original QA_BUNDLE --target URL --authorized [--output NEW_DIRECTORY] [--json]
-  tvdoctor qa-accept --original QA_BUNDLE --target URL --authorized [--output NEW_DIRECTORY] [--json]
-  tvdoctor check URL [--interactions] [--journey PATH] [--json] [--fail-on LEVEL] [--output PATH]
-  tvdoctor project --config PATH --authorized [--output NEW_DIRECTORY] [--json]
-  tvdoctor project-verify --config PATH --original SUMMARY_PATH --authorized [--output NEW_DIRECTORY] [--json]
-  tvdoctor project-accept --config PATH --original SUMMARY_PATH --authorized [--output NEW_DIRECTORY] [--json]
-  tvdoctor route-health capture --config ROUTE.json --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor route-health verify --config ROUTE.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor route-health accept --config ROUTE.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor spa-route-health capture --config SPA.json --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor spa-route-health verify --config SPA.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor spa-route-health accept --config SPA.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor boot-health capture --config BOOT.json --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor boot-health verify --config BOOT.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor boot-health accept --config BOOT.json --original ORIGINAL.json --sha256 HEX --authorized --output NEW_DIRECTORY [--json]
-  tvdoctor findings --report PATH [--json]
-  tvdoctor handoff (--report PATH | --project SUMMARY_PATH) [--json]
-  tvdoctor scan URL [--input remote|keyboard] [--keyboard-interactions] [options] [--baseline PATH]
-  tvdoctor site URL --input keyboard [--mode quick|standard|deep] [--max-pages N] [--output PATH]
-  tvdoctor responsive URL [--mode quick|standard|deep] [--max-pages N] [--output PATH]
-  tvdoctor test URL [--pack NAME] [--mode MODE] [--output PATH] [--query TEXT]
-  tvdoctor test URL [--startup-actions KEY[,KEY...]] [--max-duration-ms N]
-  tvdoctor test URL [--journey PATH]
-  tvdoctor accessibility URL [--mode MODE] [--output PATH] [--journey PATH]
-  tvdoctor test --apk PATH [--device SERIAL] [--mode quick|deep] [--output PATH]
-  tvdoctor ci URL --fail-on LEVEL [test options]
-  tvdoctor baseline create --report PATH [--inventory PATH] [--output PATH]
-  tvdoctor baseline compare --baseline PATH --report PATH [--inventory PATH] [--output PATH]
-  tvdoctor privacy
-  tvdoctor setup
-  tvdoctor doctor
-  tvdoctor replay ISSUE_ID [--report PATH] [--target URL]
-  tvdoctor verify-fix ISSUE_ID --report PATH --authorized [--target URL] [--sha256 HEX] [--journey PATH] [--scan-output PATH] [--compare]
-  tvdoctor export-test ISSUE_ID --report PATH --output PATH
-  tvdoctor version
-  tvdoctor --version
-  tvdoctor help
-  tvdoctor --help
-
-Source checkout: npm run tvdoctor -- <command> [...options]
-
-Commands:
-  qa        One-command safe web check, saved evidence, agent brief and CI verdict.
-  qa-verify Independently verify every eligible original QA defect after a repair.
-  qa-accept Verify original repairs AND separately scan the repaired app for new failures.
-  demo      Run the deterministic Northstar first-success demo.
-  ui        Serve the source-checkout localhost scan dashboard (no account).
-  start     Open the guided product flow.
-  check     Discover web keyboard UI failures and prioritize reproducible findings.
-  project   Check same-origin routes from one reusable application QA manifest.
-  project-verify
-            Independently verify eligible original project findings after repairs.
-  project-accept
-            Independently verify original project fixes AND check every configured route again.
-  route-health
-            Independently check an authored public document route's 404/410 recovery.
-  spa-route-health
-            Independently check an authored client-side route's blank-content recovery and fresh QA.
-  boot-health
-            Independently check an authorised HTTP 200 page's persistent blank-first-render recovery.
-  findings  Inspect an existing report for actionable evidence without opening a browser.
-  handoff   Produce an offline ranked repair handoff from an original report or project.
-  scan      Run the fast navigation-first audit.
-  site      Scan bounded same-origin pages linked by static safe anchors.
-  responsive
-            Check layout at mobile, tablet and desktop widths with local evidence.
-  test      Check remote/D-pad navigation and write a report bundle.
-  accessibility
-            Run the focused web accessibility and caption profile.
-  ci        Run an audit with an explicit failure policy and CI exports.
-  baseline  Create or compare a semantic regression baseline.
-  privacy   Explain local capture, redaction, retention, and sharing controls.
-  setup     Install the Chromium runtime matched to this TVDoctor version.
-  doctor    Diagnose web and optional Android TV prerequisites.
-  replay    Re-run one deterministic issue from a V1 report.
-  verify-fix Independently prove supported original keyboard failures; optionally repeat scan and compare.
-  export-test
-            Export a verified web keyboard issue to a Playwright regression test.
-  version   Print the installed TVDoctor version.
-  help      Show this help.
-
-Exit codes:
-  0  Command completed successfully under the requested failure policy.
-  1  Findings failed policy, a standalone replay reproduced the issue, a baseline regressed,
-     or a required local environment/device is unavailable.
-  2  Command usage is invalid.
-  3  The result is partial or inconclusive.
-  4  Execution failed before a trustworthy result was produced.`;
-
-export const VERIFY_FIX_HELP_TEXT = `Usage:
-  tvdoctor verify-fix ISSUE_ID --report PATH --authorized [--target URL] [--sha256 HEX]
-    [--journey PATH] [--scan-output PATH] [--compare]
-    [--screenshots] [--max-duration-ms N] [--max-actions N]
-  tvdoctor verify-fix ISSUE_ID --report PATH --authorized --target URL --journey PATH
-    --auth-ready-role heading|region|button --auth-ready-name "Original protected landmark"
-
-Replays an original deterministic keyboard.modal-focus-escape,
-keyboard.modal-tab-focus-loss or keyboard.modal-open-focus-not-transferred
-finding with rule-specific positive post-fix assertions and repeated
-confirmation. The modal-opening oracle checks the same named modal and opener
-after the original safe Select action. Heuristic and unsupported issue types
-return INCONCLUSIVE; disappearance on a repeat scan never proves a fix.
-For an authenticated SPA, pass the exact original --journey PATH (credentials
-remain in TVDOCTOR_JOURNEY_* environment variables). Protected original
-reports also require the SHA-bound original role/name content assertion.
-That uniquely visible landmark is checked after login and each replay reset;
-missing, changed or unauthenticated content is INCONCLUSIVE, never FIXED.
-Older authenticated evidence without the content proof cannot certify a fix:
-recapture the original from an unchanged unrepaired application baseline.
---scan-output requests a fresh independent Chromium scan in a NEW output folder.
---compare additionally requires complete comparable original/current inventories;
-missing or changed conditions are INCONCLUSIVE, never a verified resolution.
---sha256 pins the original report's lowercase SHA-256 against stale evidence.
-Only HTTP(S) web targets without embedded credentials are supported.
---authorized explicitly permits browser navigation and testing.
-
-Output: one JSON object (tvdoctor.verify-workflow/v1) on stdout.
-Exit: 0 verified FIXED with no regression; 1 REPRODUCED or regressed;
-      2 invalid invocation; 3 INCONCLUSIVE; 4 unexpected execution error.`;
-
-export const CHECK_HELP_TEXT = `Usage:
-  tvdoctor check URL [--interactions] [--mode quick|standard|deep]
-    [--output NEW_DIRECTORY] [--json] [--fail-on LEVEL] [--baseline PATH]
-    [--max-duration-ms N] [--max-actions N] [--journey PATH]
-    [--source-root YOUR_REPOSITORY]
-  tvdoctor check URL --journey PATH --require-target-route
-    --auth-ready-role heading|region|button --auth-ready-name "Visible protected landmark"
-
-An independent Chromium keyboard navigation audit for ordinary web projects.
-Start your web app first. No framework plugin, test script or MCP client needed.
-Explores Tab/Shift+Tab by default; --interactions explicitly enables restricted,
-policy-checked Enter/Escape navigation of menus and dialogs. No autonomous
-credential submission, destructive actions or arbitrary forms are promised.
-With an explicitly approved private journey and exact target route, protected
-scanning also requires the authored accessible role/name marker to be uniquely
-visible after login AND after each restoration. Same-URL login/403 shells lacking
-that marker produce INCONCLUSIVE, not a successful authenticated check.
-Keep journey paths and private values outside shared logs and CI output.
-Use --json for one machine-readable result on stdout; otherwise prints a small
-prioritized finding list, evidence pointers and exact next commands.
---baseline PATH adds the existing semantic comparison against an approved baseline.
---source-root explicitly enables bounded local code-identifier matching and
-adds source-correlation evidence to the report bundle (not source-code fixes).
---fail-on LEVEL: any (default), critical, high, medium, low, info, never;
-applies to VERIFIED findings, not review-only heuristics.
---output must be a fresh directory; otherwise a unique run folder is created.
-
-Exit: 0 no verified findings violating policy under completed coverage;
-      1 verified findings failed policy or regression detected;
-      2 invalid arguments; 3 partial/ambiguous comparison or unavailable evidence;
-      4 execution failure. Exit 0 never certifies an entirely bug-free website.`;
-
-export const QA_HELP_TEXT = `Usage:
-  tvdoctor qa URL [--output NEW_DIRECTORY] [--json]
-    [--mode quick|standard|deep] [--fail-on any|critical|high|medium|low|info|never]
-    [--no-interactions] [--safe-links] [--source-root REPOSITORY] [--baseline PATH]
-  tvdoctor qa --config PROJECT_MANIFEST --authorized [--output NEW_DIRECTORY] [--json]
-
-First use: run your web app, then point tvdoctor qa at its local URL.
-Defaults to the standard bounded scan profile, not the quick sampling profile;
-use --mode quick explicitly when shorter scans are more important than recall.
-The default explores bounded Tab/Shift+Tab plus restricted policy-checked safe
-menu/dialog keyboard activation. --no-interactions disables safe activation.
---safe-links additionally opts into narrow same-origin GET document-link
-navigation and REVIEW-only observations of actual HTTP 404/410/5xx responses.
-Even harmless-looking GET links can have side effects in flawed apps: use only
-on a development/test instance; risky paths/queries and actions are withheld.
-It never freely clicks forms, logs in, submits orders or mutates server data.
-Project manifests with private environment-named journeys require --authorized.
-
-One owned fresh run directory contains original/report.json or summary.json,
-HTML and replay evidence, handoff.json, AGENT_REPAIR_BRIEF.md and qa-summary.json.
-The agent brief is saved original evidence, NOT a claim that any repair was
-independently FIXED. Use the supported SHA-pinned verify-fix command after editing.
---json produces one tvdoctor.qa/v1 object with safe paths, counts and native
-CI exit: 0 bounded no policy failure; 1 original policy failure/regression;
-2 invalid arguments; 3 incomplete/untrustworthy evidence; 4 execution failure.
-The current published Windows v0.1.0 TV preview does not contain this command.`;
-
-export const QA_VERIFY_HELP_TEXT = `Usage:
-  tvdoctor qa-verify --original ORIGINAL_QA_BUNDLE_OR_qa-summary.json
-    --target REPAIRED_RUNNING_APP_URL --authorized
-    [--output NEW_DIRECTORY] [--json]
-
-The developer repairs the app first, then this checks ALL originally VERIFIED
-modal issues in the immutable QA bundle. Uses saved original evidence and the
-existing SHA-pinned independent Chromium verify-fix for each supported rule,
-not disappearing issue counts in a fresh scan. An original REPRODUCED finding
-means the attempted repair still fails. Missing, unsupported, changed,
-incomparable or partial evidence is INCONCLUSIVE, never FIXED.
-
---authorized explicitly permits live browser replay. Target must be a safe
-credential-free HTTP(S) URL on the original origin with no query or fragment.
-The original QA directory is read-only and may have been copied from CI.
-One new output directory stores qa-verification.json with bounded issue IDs,
-rule-specific verdicts and status, with no browser app messages or secrets.
---json emits exactly one tvdoctor.qa-verification/v1 object on stdout.
-Exit: 0 all originally verified issues independently FIXED;
-      1 at least one independently REPRODUCED;
-      2 invalid arguments;
-      3 INCONCLUSIVE/unsupported/no verifiable original issue;
-      4 execution failure.
-Exit 0 only covers these supported original issues, not new regressions or
-the entire web app. Re-run qa after repair for a separate regression audit.`;
-
-export const QA_ACCEPT_HELP_TEXT = `Usage:
-  tvdoctor qa-accept --original ORIGINAL_QA_BUNDLE_OR_qa-summary.json
-    --target REPAIRED_RUNNING_APP_URL --authorized
-    [--output NEW_DIRECTORY] [--json]
-
-One independent post-repair acceptance command runs two distinct checks:
-  1. SHA-pinned independent original-issue verification via qa-verify;
-  2. A NEW bounded qa Chromium scan for regressions in the repaired app.
-
-The original report is read-only, with its unchanged SHA checked; verification
-and regression create distinct new evidence directories. An absent original
-issue in the new scan does not count as FIXED: only the rule-specific verifier
-can determine the original FIXED/REPRODUCED/INCONCLUSIVE outcome. REVIEW
-observations are reported but never promoted to independently VERIFIED defects.
-The new scan cannot establish whole-app regression freedom or WCAG compliance.
-
-The authorized target must be same-origin as the original, credential-free,
-HTTP(S), and without query or fragment. Use only a controlled development/test
-app; safe browser interactions are bounded and non-destructive by policy.
-Output may include private rendered UI in report artifacts: retain securely.
-
---json writes one bounded tvdoctor.qa-accept/v1 result for agents/CI.
-Exit: 0 originals independently FIXED and fresh scan completed with no new
-        VERIFIED failures in observed coverage;
-      1 original REPRODUCED or new VERIFIED regression;
-      2 invalid arguments; 3 incomplete, unsupported, unsafe or untrusted;
-      4 execution failure. Published Windows v0.1.0 lacks this command.`;
-
 async function runQaAcceptance(args: readonly string[], context: CliContext): Promise<number> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     writeBlock(context.io.writeStdout, QA_ACCEPT_HELP_TEXT);
@@ -568,20 +372,10 @@ async function runQaAcceptance(args: readonly string[], context: CliContext): Pr
   });
   try {
     const invoke = async (childArgs: readonly string[]) => {
-      let stdout = "";
-      let truncated = false;
-      const exitCode = await runCli(childArgs, {
-        ...context,
-        io: {
-          writeStdout: (part) => {
-            if (stdout.length + part.length <= 1024 * 1024) stdout += part;
-            else truncated = true;
-          },
-          writeStderr: () => { /* Neither browser output nor secrets enter acceptance JSON. */ },
-        },
-      });
-      return { exitCode, stdout: truncated ? "" : stdout };
+      const { exitCode, stdout } = await runCliCapturing(childArgs, context);
+      return { exitCode, stdout };
     };
+    const { runQaAccept } = await import("./qa-accept.js");
     const result = await runQaAccept({ originalQaPath: original, target, outputRoot: output,
       authorized, executeVerify: invoke, executeQa: invoke });
     if (json) context.io.writeStdout(`${JSON.stringify(result)}\n`);
@@ -643,22 +437,12 @@ async function runQaVerification(args: readonly string[], context: CliContext): 
     target: "web-qa-verification", mode: "standard", platform: "web",
   });
   try {
+    const { runQaVerify } = await import("./qa-verify.js");
     const result = await runQaVerify({
       originalQaPath: original, target, outputRoot: output, authorized,
       executeVerify: async (verifyArgs) => {
-        let stdout = "";
-        let truncated = false;
-        const exitCode = await runCli(verifyArgs, {
-          ...context,
-          io: {
-            writeStdout: (part) => {
-              if (stdout.length + part.length <= 1024 * 1024) stdout += part;
-              else truncated = true;
-            },
-            writeStderr: () => { /* Raw app/browser messages are never aggregated. */ },
-          },
-        });
-        return { exitCode, stdout: truncated ? "" : stdout };
+        const { exitCode, stdout } = await runCliCapturing(verifyArgs, context);
+        return { exitCode, stdout };
       },
     });
     if (json) context.io.writeStdout(`${JSON.stringify(result)}\n`);
@@ -738,6 +522,10 @@ async function runQa(args: readonly string[], context: CliContext): Promise<numb
     target: "web-qa", mode: mode as TestRunMode, platform: "web",
   });
   try {
+    const [{ runQaWorkflow }, { renderAgentRepairBrief }] = await Promise.all([
+      import("./qa-workflow.js"),
+      import("./agent-repair-brief.js"),
+    ]);
     const result = await runQaWorkflow({
       source: config === undefined ? "url" : "project", target: config ?? url ?? "",
       outputRoot: output, mode: mode as TestRunMode, failOn,
@@ -746,18 +534,8 @@ async function runQa(args: readonly string[], context: CliContext): Promise<numb
       ...(values.get("--baseline") === undefined ? {} : { baselinePath: values.get("--baseline") as string }),
       renderBrief: renderAgentRepairBrief,
       execute: async (childArgs) => {
-        let stdout = "";
-        let truncated = false;
-        const exitCode = await runCli(childArgs, {
-          ...context, io: {
-            writeStdout: (value) => {
-              if (stdout.length + value.length <= 1024 * 1024) stdout += value;
-              else truncated = true;
-            },
-            writeStderr: () => { /* No raw app/credential/browser prose in QA summaries. */ },
-          },
-        });
-        return { exitCode, stdout: truncated ? "" : stdout };
+        const { exitCode, stdout } = await runCliCapturing(childArgs, context);
+        return { exitCode, stdout };
       },
     });
     if (json) context.io.writeStdout(`${JSON.stringify(result)}\n`);
@@ -774,84 +552,6 @@ async function runQa(args: readonly string[], context: CliContext): Promise<numb
     return EXIT_CODES.executionError;
   }
 }
-
-export const FINDINGS_HELP_TEXT = `Usage:
-  tvdoctor findings --report PATH [--json]
-
-Read an existing V1 report locally without a browser. Prioritizes bounded
-findings with exact issue IDs, confidence, deterministic reproduction status,
-safe evidence pointers and the supported next replay/verify-fix commands.
-Unknown or malformed evidence is inconclusive, never a clean bill of health.
---json prints structured evidence for coding agents and CI. No network access.`;
-
-export const PROJECT_HELP_TEXT = `Usage:
-  tvdoctor project --config PATH --authorized [--output NEW_DIRECTORY] [--json]
-
-Run the existing independent Chromium check sequentially across up to eight
-same-origin routes from a tvdoctor.project/v1 JSON manifest. A route can name
-an environment variable holding the path of its authenticated journey; the
-manifest never stores passwords, cookies or session material.
-For every new protected route with a journeyEnv, provide an authReady object
-with exact unique visible role (heading|region|button) and accessible name.
-Configure that marker to distinguish protected content from a login/403 shell;
-if absent, redirected, hidden or not restored, route coverage is INCONCLUSIVE.
-Legacy protected manifests without authReady remain readable for historical
-inspection but cannot produce a new clean authenticated project scan.
-Each route creates an original report; the project creates summary.json.
-Only verified failures can violate the selected severity policy. REVIEW leads
-do not prove defects; incomplete coverage fails closed as INCONCLUSIVE (exit 3).
---authorized gives explicit consent to browse all configured routes.
---output must be a fresh directory. --json prints a bounded summary for CI.
-Exit: 0 clean within policy, 1 verified findings, 2 invalid config or usage,
-      3 incomplete/inconclusive, 4 execution error.`;
-
-export const PROJECT_VERIFY_HELP_TEXT = `Usage:
-  tvdoctor project-verify --config PATH --original SUMMARY_PATH --authorized
-    [--output NEW_DIRECTORY] [--json]
-
-Verify supported, originally VERIFIED keyboard modal issues across a completed
-project-check bundle by individually running the existing original-evidence
-verify-fix command, not by comparing disappearing findings in a fresh scan.
---config is the original tvdoctor.project/v1 manifest; --original is the
-unchanged project's summary.json. Journey files are sourced by environment
-variable names in the manifest and are kept out of the output bundle.
-Original report hashes, route identity, complete evidence, and original journey
-comparability are mandatory. Unsupported issues or missing evidence do not
-count as FIXED. --authorized permits browser operation on configured routes.
---output must be a fresh directory; --json emits a bounded project verdict.
-Exit: 0 all original eligible findings independently FIXED;
-      1 any REPRODUCED; 2 invalid usage; 3 INCONCLUSIVE/no eligible findings;
-      4 execution failure. No result certifies a whole app defect-free.`;
-
-export const PROJECT_ACCEPT_HELP_TEXT = `Usage:
-  tvdoctor project-accept --config PROJECT_MANIFEST --original ORIGINAL_PROJECT_SUMMARY.json
-    --authorized [--output NEW_DIRECTORY] [--json]
-
-For existing tvdoctor.project/v1 manifests (including authenticated same-origin
-SPA routes with environment-named journeys), independently verify all original
-eligible VERIFIED modal issues using their immutable saved replay evidence,
-then run one NEW independent project scan of every configured route.
-
-Original verification and fresh regression coverage are DIFFERENT gates.
-A missing issue after the repair does not establish FIXED. A new VERIFIED issue
-observed post-repair is not automatically proven introduced by the repair;
-REVIEW hints do not become VERIFIED. Partial, altered, unsupported, changed
-authentication/route, or incomplete evidence can never pass the acceptance.
-
---authorized is required because the verifier and fresh scan open real browsers
-and replay only bounded policy-gated interactions. Environment-sourced journeys
-remain private; never put passwords or cookies in your manifest. Use a disposable
-authorised testing application. Reports/screenshots/visible DOM may expose
-private application data: restrict artifact retention and sharing.
-
-Original bundle and every new output directory are strictly separate and
-create-only. --json emits bounded tvdoctor.project-accept/v1 evidence.
-Exit: 0 all original supported findings independently FIXED and fresh routes
-        fully observed with zero VERIFIED new findings in bounded coverage;
-      1 REPRODUCED original or observed post-repair VERIFIED failure;
-      2 invalid options; 3 inconclusive/unsupported/partial/altered evidence;
-      4 execution failure. A pass is not whole-app/WCAG certification.
-This is current unreleased source, not public Windows v0.1.0.`;
 
 async function runProjectAcceptance(args: readonly string[], context: CliContext): Promise<number> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -891,20 +591,11 @@ async function runProjectAcceptance(args: readonly string[], context: CliContext
     target: "web-project-acceptance", mode: "standard", platform: "web",
   });
   const execute = async (childArgs: readonly string[]) => {
-    let stdout = "";
-    let truncated = false;
-    const exitCode = await runCli(childArgs, {
-      ...context, io: {
-        writeStdout: (text) => {
-          if (stdout.length + text.length <= 1024 * 1024) stdout += text;
-          else truncated = true;
-        },
-        writeStderr: () => { /* Never aggregate browser logs, secrets or app text. */ },
-      },
-    });
-    return { exitCode, stdout: truncated ? "" : stdout };
+    const { exitCode, stdout } = await runCliCapturing(childArgs, context);
+    return { exitCode, stdout };
   };
   try {
+    const { runProjectAccept } = await import("./project-accept.js");
     const result = await runProjectAccept({ manifestPath, originalSummaryPath,
       outputRoot, authorized: true, executeVerify: execute, executeProject: execute });
     if (json) context.io.writeStdout(`${JSON.stringify(result)}\n`);
@@ -920,15 +611,6 @@ async function runProjectAcceptance(args: readonly string[], context: CliContext
     return EXIT_CODES.executionError;
   }
 }
-
-export const HANDOFF_HELP_TEXT = `Usage:
-  tvdoctor handoff (--report REPORT_JSON_OR_DIR | --project SUMMARY_JSON_OR_DIR) [--json]
-
-Offline original-evidence repair handoff. Prioritizes three actionable issues
-from an existing check/project, with verified artifact references and supported
-SHA-pinned fix-verification commands. Never claims that a fix was tested.
-No browser, credentials, or authorization flag required.
-Exit: 0 usable handoff; 2 invalid usage; 3 missing/inconclusive evidence.`;
 
 async function runProject(args: readonly string[], context: CliContext): Promise<number> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -960,17 +642,11 @@ async function runProject(args: readonly string[], context: CliContext): Promise
     target: "web-project", mode: "quick", platform: "web",
   });
   try {
+    const { runProjectCheck } = await import("./project-check.js");
     const result = await runProjectCheck({
       manifestPath, outputRoot,
       executeCheck: async (checkArgs) => {
-        let stdout = "";
-        const exitCode = await runCli(checkArgs, {
-          ...context,
-          io: {
-            writeStdout: (text) => { stdout += text; },
-            writeStderr: () => { /* Raw per-route app errors are not aggregated. */ },
-          },
-        });
+        const { exitCode, stdout } = await runCliCapturing(checkArgs, context);
         return { exitCode, stdout };
       },
     });
@@ -1026,19 +702,11 @@ async function runProjectVerification(args: readonly string[], context: CliConte
     target: "web-project-verification", mode: "quick", platform: "web",
   });
   try {
+    const { runProjectVerify } = await import("./project-verify.js");
     const result = await runProjectVerify({
       manifestPath, originalSummaryPath, outputRoot, authorized: true,
       executeVerify: async (verifyArgs) => {
-        let stdout = "";
-        const exitCode = await runCli(verifyArgs, {
-          ...context,
-          io: {
-            writeStdout: (part) => {
-              if (stdout.length <= 1024 * 1024) stdout += part;
-            },
-            writeStderr: () => { /* Never aggregate raw browser or authentication errors. */ },
-          },
-        });
+        const { exitCode, stdout } = await runCliCapturing(verifyArgs, context);
         return { exitCode, stdout };
       },
     });
@@ -1170,11 +838,11 @@ function triageNextSteps(path: string, triage: ReportTriage, target?: string): r
     && finding.reproduction.status === "deterministic");
   if (first !== undefined) {
     const targetOption = target === undefined ? "" : ` --target ${JSON.stringify(target)}`;
-    next.push(`tvdoctor replay ${first.id} --report ${JSON.stringify(path)}${targetOption}`);
+    next.push(`uiproof replay ${first.id} --report ${JSON.stringify(path)}${targetOption}`);
     if (first.rule === "keyboard.modal-focus-escape"
       || first.rule === "keyboard.modal-tab-focus-loss"
       || first.rule === "keyboard.modal-open-focus-not-transferred") {
-      next.push(`After a code fix: tvdoctor verify-fix ${first.id} --report ${JSON.stringify(path)} --authorized${targetOption}`);
+      next.push(`After a code fix: uiproof verify-fix ${first.id} --report ${JSON.stringify(path)} --authorized${targetOption}`);
     } else {
       next.push("This rule has diagnostic replay only; do not interpret absence on a later scan as independently FIXED.");
     }
@@ -1194,6 +862,8 @@ async function runFindings(args: readonly string[], context: CliContext): Promis
   }
   let reportPath: string | null = null;
   let json = false;
+  let limit: number | undefined;
+  let offset = 0;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === "--json" && !json) { json = true; continue; }
     if (args[i] === "--report" && reportPath === null) {
@@ -1205,21 +875,42 @@ async function runFindings(args: readonly string[], context: CliContext): Promis
       i += 1;
       continue;
     }
+    if ((args[i] === "--limit" || args[i] === "--offset") && (args[i] === "--limit" ? limit === undefined : offset === 0)) {
+      const value = args[i + 1];
+      if (value === undefined || !/^[0-9]+$/u.test(value) || !Number.isSafeInteger(Number(value))) {
+        return usageError(context, `${args[i]} requires a bounded integer`);
+      }
+      if (args[i] === "--limit") limit = Number(value);
+      else offset = Number(value);
+      i += 1;
+      continue;
+    }
     return usageError(context, `unknown or repeated findings option: ${args[i] ?? "(missing)"}`);
   }
   if (reportPath === null) return usageError(context, "findings requires --report PATH");
+  const effectiveLimit = limit ?? 80;
+  if (effectiveLimit < 1 || effectiveLimit > 100 || offset > 10_000 || offset + effectiveLimit > 100) {
+    return usageError(context, "findings --offset + --limit must not exceed the bounded 100-finding inspection cap");
+  }
   if (context.operations?.inspectReport === undefined) {
     writeLine(context.io.writeStderr, "Offline report triage is unavailable in this CLI host.");
     return EXIT_CODES.executionError;
   }
   try {
-    const triage = await context.operations.inspectReport(reportPath);
+    const triage = await context.operations.inspectReport(reportPath, { maxFindings: offset + effectiveLimit });
+    const page = triage.findings.slice(offset, offset + effectiveLimit);
     // JSON.stringify escapes control characters itself. Do not apply terminal
     // prose truncation to structured output: it would produce invalid JSON.
-    if (json) context.io.writeStdout(`${JSON.stringify(triage)}\n`);
+    if (json) {
+      context.io.writeStdout(`${JSON.stringify({
+        ...triage,
+        findings: page,
+        summary: { ...triage.summary, returned: page.length, omitted: triage.summary.total - page.length },
+      })}\n`);
+    }
     else {
       writeLine(context.io.writeStdout, `Original report ${triage.run.id}: ${String(triage.summary.VERIFIED)} verified failures, ${String(triage.summary.REVIEW)} review leads, ${String(triage.summary.UNTESTED)} untested.`);
-      for (const finding of triage.findings.slice(0, 10)) {
+      for (const finding of page.slice(0, 10)) {
         writeLine(context.io.writeStdout, `[${finding.classification}] ${finding.severity.toUpperCase()} ${finding.id} ${finding.title}`);
         writeLine(context.io.writeStdout, `  Observed: ${finding.observed}`, 600);
         writeLine(context.io.writeStdout, `  Replay: ${finding.reproduction.status}; evidence: ${finding.artifacts.filter((a) => a.status === "verified").length} verified file(s).`);
@@ -1347,159 +1038,9 @@ async function runCheck(args: readonly string[], context: CliContext): Promise<n
   return exit;
 }
 
-export const TEST_HELP_TEXT = `Usage:
-  tvdoctor test URL [options]
-  tvdoctor test --apk PATH [--device SERIAL] [--mode quick|deep] [--output PATH]
-
-Run a bounded remote-navigation audit against an absolute HTTP(S) URL.
-The default checks D-pad/focus navigation. Extra packs remain opt-in.
-
-Options:
-  --pack NAME    navigation (default), streaming, search, settings, accessibility,
-                 layout, performance, crashes, or all. Repeat to select packs.
-                 Use all for the legacy full pack set.
-  --mode MODE    quick, standard, or deep for web. Defaults to standard.
-  --output PATH  Report bundle directory. Defaults under Tests with a readable name.
-  --query TEXT   Non-sensitive search query. Defaults to N.
-  --startup-actions KEY[,KEY...]
-                 Explicit caller-selected remote keys used only to prepare a
-                 detected startup setup screen. Defaults to observation-only.
-  --max-duration-ms N
-                 Navigation exploration ceiling only; setup, extra packs,
-                 evidence capture and report generation take additional time.
-  --max-actions N  Maximum physical remote inputs including replay (up to 1000000).
-  --max-states N   Maximum distinct visited focus states (up to 100000).
-  --max-depth N    Maximum path depth (0 to 4096).
-  --no-compression
-                 Explore every discovered distinct repeated focus target
-                 within the selected action, state, depth and time limits.
-  --fixture-profile-select
-                 Fixture testing only: permit Northstar profile buttons on
-                 localhost/loopback when their exact fixture markers match.
-  --journey PATH  Safe custom web journey; secret values come only from
-                 TVDOCTOR_JOURNEY_* environment variables.
-  --no-screenshots
-                 Do not persist PNG screenshot evidence.
-  --record-video
-                 Record one local WebM browser-session sidecar. Web only; off by default.
-  --target-redaction origin
-                 Store only the target origin as the public web target identity.
-
-Android APK options:
-  --apk PATH      Local APK to install and test without prompts.
-  --device SERIAL Authorized emulator/device serial. Optional when exactly one
-                  online device is available; required to disambiguate multiples.
-  --adb PATH      Optional explicit adb executable path.
-  --mode MODE     quick or deep. Defaults to quick.
-  --output PATH   Report bundle directory.
-  --no-screenshots
-                 Do not persist before/after PNG evidence.`;
-
-export const SCAN_HELP_TEXT = `Usage:
-  tvdoctor scan URL [--input remote|keyboard] [--keyboard-interactions] [--mode quick|standard|deep] [--output PATH] [--journey PATH] [--baseline PATH] [--record-video]
-
-Run the navigation-first web audit. Defaults to standard mode with uncompressed
-navigation so all discovered controls can be explored within the safety limits.
-Use --input keyboard to traverse browser focus with Tab and Shift+Tab; the
-default --input remote uses TV remote/D-pad navigation. Keyboard scans only
-check keyboard navigation and do not claim D-pad coverage.
---keyboard-interactions opts into policy-checked Enter and Escape on keyboard
-scans. By default, keyboard scans use Tab and Shift+Tab only.
-Use --mode quick for a 30-second navigation sample, or --mode deep for larger
-coverage. The default navigation ceilings are 30 seconds (Quick), 120 seconds
-(Standard), and 30 minutes (Deep). Browser setup, evidence capture and report
-writing occur outside those navigation ceilings and extend total run time.
-Override the limits with --max-actions N, --max-states N, --max-depth N and
---max-duration-ms N. --baseline compares against a reviewed semantic baseline.
-Use tvdoctor test for diagnostic packs. --record-video is opt-in and may capture
-sensitive visual content. --fixture-profile-select works only with the local
-Northstar fixture. Even Deep scans can end partial when limits are hit.`;
-
-export const DEMO_HELP_TEXT = `Usage:
-  tvdoctor demo [--output PATH]
-
-Run TVDoctor against its packaged Northstar demo fixture, verify the known D-pad
-navigation failure, write a normal sanitized report, and reproduce the stored
-deterministic replay. No application URL or authored navigation script is needed.`;
-
-export const CI_HELP_TEXT = `Usage:
-  tvdoctor ci URL --fail-on LEVEL [test options] [--baseline PATH]
-
-Run the same bounded web audit as tvdoctor test and write exports/ci-summary.md
-plus exports/junit.xml. LEVEL is any, critical, high, medium, low, info, or never.
-A partial or failed audit remains non-successful regardless of the finding policy.
-Remote navigation is the default; pass --pack all for the legacy full pack set.`;
-
-export const BASELINE_HELP_TEXT = `Usage:
-  tvdoctor baseline create --report PATH [--inventory PATH] [--output PATH]
-  tvdoctor baseline compare --baseline PATH --report PATH [--inventory PATH] [--output PATH]
-
-Create a reviewed semantic baseline from a complete report, or compare a current
-complete report with it. Inventory defaults to inventory.json beside the report.
-Compare writes JSON plus a sibling Markdown file for human review.`;
-
-export const DOCTOR_HELP_TEXT = `Usage: tvdoctor doctor
-
-Check the local Node.js runtime and both product surfaces. Web readiness includes
-Playwright/Chromium launch and audit orchestration. Android TV readiness includes
-ADB, Android SDK build-tools (aapt2/aapt), connected/authorized TV device state,
-the packaged TVDoctor Observer, and Observer accessibility access. Android TV is
-optional: an unconfigured Android surface does not make a ready web install fail.`;
-
-export const SETUP_HELP_TEXT = `Usage: tvdoctor setup
-
-Install the Chromium browser build matched to this TVDoctor version, then verify
-that TVDoctor can launch it. The browser is stored in Playwright's user cache.`;
-
-export const START_HELP_TEXT = `Usage: tvdoctor start
-
-Open the guided interactive flow for first-run web or Android TV testing.
-For scripted or non-interactive runs, use tvdoctor test instead.`;
-
-export const REPLAY_HELP_TEXT = `Usage:
-  tvdoctor replay ISSUE_ID [--report PATH] [--target URL] [--journey PATH]
-  tvdoctor replay ISSUE_ID --report PATH --target URL --journey PATH
-    --auth-ready-role heading|region|button --auth-ready-name "Original protected landmark"
-  tvdoctor replay ISSUE_ID --report PATH --apk PATH --device SERIAL [--adb PATH]
-
-Replay one deterministic issue stored in a tvdoctor.report/v1 report. PATH
-defaults to tvdoctor-report/report.json. --target overrides the recorded web URL.
-For Android reports, pass --apk PATH --device SERIAL and optionally --adb PATH.
-For a journey-prepared web report, pass the same --journey PATH and the
-original SHA-bound protected content role/name; these must match the saved
-report and be proven after login and each replay restoration.
-
-Standalone replay exit codes: FIXED exits 0; REPRODUCED exits 1;
-INCONCLUSIVE exits 3; execution error exits 4.`;
-
-export const EXPORT_TEST_HELP_TEXT = `Usage:
-  tvdoctor export-test ISSUE_ID --report PATH --output PATH
-
-Export a deterministic keyboard modal focus regression from a completed V1 web
-report to a new .spec.js or .test.js Playwright file. Existing files are never
-overwritten. Set TVDOCTOR_AUTHORIZED_TARGET_URL to the exact audited URL before
-running the generated test. Partial, redacted, journey-based and unsupported
-replays are rejected.`;
-
-export const PRIVACY_HELP_TEXT = `Usage: tvdoctor privacy
-
-Print TVDoctor's local-first capture, redaction, retention, and sharing policy.`;
-
-export const ACCESSIBILITY_HELP_TEXT = `Usage:
-  tvdoctor accessibility URL [--mode quick|deep] [--output PATH]
-  tvdoctor accessibility URL [--journey PATH]
-
-Run the bounded web accessibility profile. It selects the streaming and
-accessibility packs to inspect remote focus, semantic labels, hidden focusable
-controls, visible focus indication, and reachable caption controls.
-
-Browser evidence does not prove TalkBack, text scaling, audio-description
-preferences, autoplay behavior, or rendering on physical TV hardware.`;
-
 const PORTABLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u;
 const TEST_PACK_SET: ReadonlySet<string> = new Set(TEST_PACK_NAMES);
 const TEST_RUN_MODES: ReadonlySet<string> = new Set(["quick", "standard", "deep"]);
-const REMOTE_KEY_SET: ReadonlySet<string> = new Set(REMOTE_KEYS);
 
 function writeLine(
   write: (text: string) => void,
@@ -1532,8 +1073,43 @@ function writeDetails(
 
 function usageError(context: CliContext, message: string): number {
   writeLine(context.io.writeStderr, `Error: ${message}`);
-  writeLine(context.io.writeStderr, "Run \"tvdoctor --help\" for usage.");
+  writeLine(context.io.writeStderr, "Run \"uiproof --help\" for usage.");
   return EXIT_CODES.usageError;
+}
+
+export interface CapturedCliRun {
+  readonly exitCode: number;
+  /** Bounded captured stdout; empty when truncation occurred. */
+  readonly stdout: string;
+  readonly truncated: boolean;
+}
+
+/**
+ * Run a child CLI command in-process, capturing bounded stdout and
+ * suppressing stderr, for workflows that compose other CLI commands and
+ * parse their JSON. Truncation discards the partial capture so callers
+ * never act on half a JSON document. The bound counts UTF-16 code units
+ * (string length), matching the previous inline capture sites.
+ */
+export async function runCliCapturing(
+  args: readonly string[],
+  context: CliContext,
+  maximumLength = 1024 * 1024,
+): Promise<CapturedCliRun> {
+  let stdout = "";
+  let truncated = false;
+  const exitCode = await runCli(args, {
+    ...context,
+    io: {
+      writeStdout: (part) => {
+        if (stdout.length + part.length <= maximumLength) stdout += part;
+        else truncated = true;
+      },
+      // Never aggregate browser/app content, secrets, or diagnostics.
+      writeStderr: () => { /* suppressed */ },
+    },
+  });
+  return { exitCode, stdout: truncated ? "" : stdout, truncated };
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -1561,16 +1137,15 @@ function classifyCliError(error: unknown, activity: "audit" | "replay" | "doctor
     return "The report could not be written because the disk is full. Free space and try again.";
   }
   if (/executable.*doesn.t exist|browser.*(?:not found|missing)|playwright.*install/iu.test(raw)) {
-    return "Chromium is unavailable. Run \"tvdoctor setup\" and try again.";
+    return "Chromium is unavailable. Run \"uiproof setup\" and try again.";
   }
   if (/timeout|timed out|ERR_(?:CONNECTION|NAME|TIMED)|ECONNREFUSED|ENOTFOUND/iu.test(raw)) {
     return "The target did not become reachable in time. Check the URL and network, then try again.";
   }
   if (activity === "replay" && /json|schema|report|parse|unexpected token/iu.test(raw)) {
-    return "The replay report is unreadable or incompatible. Check --report points to a valid TVDoctor V1 JSON report.";
+    return "The replay report is unreadable or incompatible. Check --report points to a valid UIProof V1 JSON report.";
   }
-  const firstLine = raw.split(/\r?\n/u, 1)[0] ?? "Unknown error";
-  return `${sanitizeTerminalText(firstLine, { maximumLength: 240 })} Check the command inputs and try again.`;
+  return `${sanitiseErrorFirstLine(raw, 240)} Check the command inputs and try again.`;
 }
 
 /**
@@ -1599,15 +1174,17 @@ export async function ensureWebRuntime(context: CliContext): Promise<boolean> {
       await context.runtimeSetup(context.signal);
       await context.runtimeProbe();
     } catch (setupError) {
-      const raw = setupError instanceof Error ? setupError.message : String(setupError);
-      const firstLine = raw.split(/\r?\n/u, 1)[0] ?? "Unknown error";
       writeLine(
         context.io.writeStderr,
-        `Chromium setup failed: ${sanitizeTerminalText(firstLine, { maximumLength: 240 })}`,
+        `Chromium setup failed: ${sanitiseErrorFirstLine(setupError, 240)}`,
+      );
+      writeLine(
+        context.io.writeStderr,
+        "Check your network connection and disk space, then rerun \"uiproof setup\" and run \"uiproof doctor\".",
       );
       return false;
     }
-    writeLine(context.io.writeStdout, "Chromium is installed and ready for TVDoctor.");
+    writeLine(context.io.writeStdout, "Chromium is installed and ready for UIProof.");
     return true;
   }
 }
@@ -1731,23 +1308,7 @@ function parseReplayArguments(
   };
 }
 
-export function safeTarget(value: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return null;
-  }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:")
-    || parsed.username.length > 0
-    || parsed.password.length > 0) {
-    return null;
-  }
-  // Return the URL parser's canonical form so ignored whitespace, backslash
-  // path separators, Unicode host spelling, and equivalent default ports do
-  // not create different audit/replay identities for the same destination.
-  return parsed.href;
-}
+export { safeTarget } from "./terminal.js";
 
 function parseTestArguments(
   argumentsAfterCommand: readonly string[],
@@ -1809,7 +1370,7 @@ function parseTestArguments(
         const requested = value.split(",").map((key) => key.trim()).filter((key) => key.length > 0);
         if (requested.length === 0) return "--startup-actions requires at least one remote key";
         if (requested.length > 64) return "--startup-actions accepts no more than 64 remote keys";
-        if (requested.some((key) => !REMOTE_KEY_SET.has(key))) return "--startup-actions accepts only known remote keys";
+        if (requested.some((key) => !isRemoteKey(key))) return "--startup-actions accepts only known remote keys";
         startupActions = requested as RemoteKey[];
       } else if (argument === "--max-duration-ms") {
         if (!/^[0-9]+$/u.test(value)) {
@@ -2057,11 +1618,31 @@ async function runAndroidTest(
     writeLine(context.io.writeStderr, "Android audit is unavailable in this CLI host.");
     return EXIT_CODES.executionError;
   }
-  let serial = request.serial;
-  if (serial === undefined) {
-    if (context.operations.androidPreflight === undefined) {
-      return usageError(context, "Android test requires --device SERIAL when device auto-selection is unavailable");
+  // Inspect the APK before any device work: a bad APK fails with its own
+  // message, and a good APK is confirmed even with no device attached.
+  if (context.operations.inspectApk !== undefined) {
+    let apk: Awaited<ReturnType<NonNullable<CliOperations["inspectApk"]>>>;
+    try {
+      apk = await context.operations.inspectApk(request.apkPath);
+    } catch (error) {
+      writeLine(context.io.writeStderr, `Android APK could not be inspected: ${classifyCliError(error, "audit")}`);
+      return EXIT_CODES.environmentFailure;
     }
+    if (apk.packageName === null) {
+      writeLine(context.io.writeStderr, "Android APK could not be inspected: UIProof could not determine the APK package name.");
+      return EXIT_CODES.environmentFailure;
+    }
+    const apkSummary = [
+      apk.packageName,
+      apk.versionName === null ? null : `v${apk.versionName}`,
+      apk.label,
+      apk.minSdk === null ? null : `minSdk ${String(apk.minSdk)}`,
+      apk.supportedAbis.length === 0 ? null : apk.supportedAbis.join(", "),
+    ].filter((part): part is string => part !== null).join(" ");
+    writeLine(context.io.writeStdout, `APK: ${apkSummary}`, 1_024);
+  }
+  let serial = request.serial;
+  if (context.operations.androidPreflight !== undefined) {
     let preflight: AndroidPreflightResult;
     try {
       preflight = await context.operations.androidPreflight(request.adbPath);
@@ -2080,24 +1661,40 @@ async function runAndroidTest(
       return EXIT_CODES.environmentFailure;
     }
     const readyDevices = preflight.devices.filter((device) => device.online);
-    if (readyDevices.length === 0) {
+    const writeDeviceDetails = (): void => {
+      writeLine(context.io.writeStderr, sanitizeTerminalText(preflight.message, { maximumLength: 512 }));
+      for (const device of preflight.devices) {
+        writeLine(context.io.writeStderr, `${device.serial}: ${device.detail ?? device.state}`);
+      }
+    };
+    if (serial !== undefined) {
+      const match = preflight.devices.find((device) => device.serial === serial);
+      if (match?.online !== true) {
+        writeLine(context.io.writeStderr, `Android device ${serial} is not online and authorized.`);
+        writeDeviceDetails();
+        return EXIT_CODES.environmentFailure;
+      }
+    } else if (readyDevices.length === 0) {
       writeLine(
         context.io.writeStderr,
         "No online authorized Android device was found. Start or connect a device, accept ADB authorization, and retry.",
       );
+      writeDeviceDetails();
       return EXIT_CODES.environmentFailure;
-    }
-    if (readyDevices.length > 1) {
+    } else if (readyDevices.length > 1) {
       return usageError(
         context,
-        `Android test could not auto-select a device: ${String(readyDevices.length)} online devices were found; pass --device SERIAL`,
+        `Android test could not auto-select a device: ${String(readyDevices.length)} online devices were found; pass --device SERIAL (online: ${readyDevices.map((device) => device.serial).join(", ")})`,
       );
+    } else {
+      serial = readyDevices[0]?.serial;
+      if (serial === undefined) {
+        return usageError(context, "Android test could not auto-select a device; pass --device SERIAL");
+      }
+      writeLine(context.io.writeStdout, `Using the only online Android device: ${serial}`);
     }
-    serial = readyDevices[0]?.serial;
-    if (serial === undefined) {
-      return usageError(context, "Android test could not auto-select a device; pass --device SERIAL");
-    }
-    writeLine(context.io.writeStdout, `Using the only online Android device: ${serial}`);
+  } else if (serial === undefined) {
+    return usageError(context, "Android test requires --device SERIAL when device auto-selection is unavailable");
   }
   writeLine(context.io.writeStdout, `Auditing Android APK ${basename(request.apkPath)} on ${serial}...`);
   writeLine(context.io.writeStdout, `Plan: ${request.mode} remote-navigation scan; observer setup must already be authorized.`);
@@ -2130,6 +1727,10 @@ async function runAndroidTest(
       : result.status === "setup-blocker" ? "SETUP-BLOCKED" : "FAILED";
   writeLine(context.io.writeStdout, `Result: ${statusLabel}`);
   writeDetails(context.io.writeStdout, result.details);
+  if (result.reportPath === null && (result.status === "setup-blocker" || result.status === "failed")) {
+    writeLine(context.io.writeStdout, "Issues: unknown (no audit report)");
+    return result.status === "setup-blocker" ? EXIT_CODES.inconclusive : EXIT_CODES.executionError;
+  }
   const issueNoun = result.issueCount === 1 ? "issue" : "issues";
   writeLine(
     context.io.writeStdout,
@@ -2171,10 +1772,10 @@ async function runScan(
     return EXIT_CODES.success;
   }
   if (argumentsAfterCommand.includes("--pack")) {
-    return usageError(context, "scan is navigation-only; use tvdoctor test --pack NAME for diagnostic packs");
+    return usageError(context, "scan is navigation-only; use uiproof test --pack NAME for diagnostic packs");
   }
   if (argumentsAfterCommand.includes("--apk")) {
-    return usageError(context, "scan accepts web URLs; use tvdoctor test --apk PATH for Android TV");
+    return usageError(context, "scan accepts web URLs; use uiproof test --apk PATH for Android TV");
   }
   let inputMode: "remote" | "keyboard" = "remote";
   let inputSpecified = false;
@@ -2257,7 +1858,7 @@ async function runCi(
     return EXIT_CODES.success;
   }
   if (argumentsAfterCommand.includes("--apk")) {
-    return usageError(context, "ci currently accepts web URLs; use tvdoctor test for Android APKs");
+    return usageError(context, "ci currently accepts web URLs; use uiproof test for Android APKs");
   }
   const request = parseTestArguments(argumentsAfterCommand, true, true);
   if (typeof request === "string") return usageError(context, request);
@@ -2357,11 +1958,9 @@ async function runWebTestRequest(
         outputPath: join(bundleDirectory, "baseline-comparison.json"),
       });
     } catch (error) {
-      const raw = error instanceof Error ? error.message : String(error);
-      const firstLine = raw.split(/\r?\n/u, 1)[0] ?? "Unknown error";
       writeLine(
         context.io.writeStderr,
-        `Baseline comparison failed: ${sanitizeTerminalText(firstLine, { maximumLength: 500 })}`,
+        `Baseline comparison failed: ${sanitiseErrorFirstLine(error, 500)}`,
       );
       if (request.ciFailOn !== undefined) {
         try {
@@ -2505,7 +2104,7 @@ function parseVerifyFixArguments(args: readonly string[]): VerifyWorkflowRequest
   const flags = new Set<string>();
   for (let index = 0; index < options.length; index += 1) {
     const option = options[index];
-    if (option === "--authorized" || option === "--compare" || option === "--screenshots") {
+    if (option === "--authorized" || option === "--compare" || option === "--screenshots" || option === "--no-screenshots") {
       if (flags.has(option)) return `duplicate verify-fix option: ${option}`;
       flags.add(option);
       continue;
@@ -2533,9 +2132,12 @@ function parseVerifyFixArguments(args: readonly string[]): VerifyWorkflowRequest
     return "--sha256 must be a lowercase 64-character SHA-256 hex digest";
   }
   const scanOutput = values.get("--scan-output");
-  if (scanOutput === undefined && (flags.has("--compare") || flags.has("--screenshots")
+  if (flags.has("--screenshots") && flags.has("--no-screenshots")) {
+    return "verify-fix --screenshots and --no-screenshots are mutually exclusive";
+  }
+  if (scanOutput === undefined && (flags.has("--compare") || flags.has("--screenshots") || flags.has("--no-screenshots")
     || values.has("--max-duration-ms") || values.has("--max-actions"))) {
-    return "--compare, --screenshots, --max-duration-ms and --max-actions require --scan-output PATH";
+    return "--compare, --screenshots, --no-screenshots, --max-duration-ms and --max-actions require --scan-output PATH";
   }
   const durationString = values.get("--max-duration-ms");
   const duration = durationString === undefined ? undefined : Number(durationString);
@@ -2569,7 +2171,7 @@ function parseVerifyFixArguments(args: readonly string[]): VerifyWorkflowRequest
     ...(scanOutput === undefined ? {} : { freshScan: {
       outputPath: scanOutput,
       ...(flags.has("--compare") ? { compareToOriginal: true } : {}),
-      ...(flags.has("--screenshots") ? { screenshots: true } : {}),
+      ...(flags.has("--no-screenshots") ? { screenshots: false } : flags.has("--screenshots") ? { screenshots: true } : {}),
       ...(duration === undefined ? {} : { maxDurationMs: duration }),
       ...(actions === undefined ? {} : { maxActions: actions }),
     } }),
@@ -2616,6 +2218,7 @@ async function runExportTest(
   const request = parseExportTestArguments(argumentsAfterCommand);
   if (typeof request === "string") return usageError(context, request);
   try {
+    const { exportPlaywrightTest } = await import("./playwright-test-export.js");
     const result = await exportPlaywrightTest(request);
     writeLine(context.io.writeStdout, `Exported ${result.issueId} to ${result.outputPath}`, 1_024);
     writeLine(context.io.writeStdout, `Replay: ${String(result.steps)} recorded keyboard actions`);
@@ -2707,12 +2310,12 @@ async function runDemo(
   writeLine(context.io.writeStdout, "Replay: REPRODUCED");
   writeLine(
     context.io.writeStdout,
-    `Replay command: tvdoctor replay ${result.issueId} --report "${result.reportPath}"`,
+    `Replay command: uiproof replay ${result.issueId} --report "${result.reportPath}"`,
     2_048,
   );
   writeLine(
     context.io.writeStdout,
-    `Next action: tvdoctor replay ${result.issueId} --report "${result.reportPath}"`,
+    `Next action: uiproof replay ${result.issueId} --report "${result.reportPath}"`,
     2_048,
   );
   const htmlReport = join(dirname(result.reportPath), "report.html");
@@ -2945,11 +2548,9 @@ async function runBaseline(
     }
     return result.shouldFail ? EXIT_CODES.environmentFailure : EXIT_CODES.success;
   } catch (error) {
-    const raw = error instanceof Error ? error.message : String(error);
-    const firstLine = raw.split(/\r?\n/u, 1)[0] ?? "Unknown error";
     writeLine(
       context.io.writeStderr,
-      `Baseline failed: ${sanitizeTerminalText(firstLine, { maximumLength: 500 })}`,
+      `Baseline failed: ${sanitiseErrorFirstLine(error, 500)}`,
     );
     return EXIT_CODES.executionError;
   }
@@ -2975,22 +2576,24 @@ async function runSetup(
   }
   writeLine(context.io.writeStdout, "Phase: SETUP");
   writeLine(context.io.writeStdout, "Status: INSTALLING");
-  writeLine(context.io.writeStdout, "Installing TVDoctor's Chromium runtime...");
+  writeLine(context.io.writeStdout, "Installing UIProof's Chromium runtime...");
   try {
     await context.runtimeSetup(context.signal);
     await context.runtimeProbe();
   } catch (error) {
     writeLine(context.io.writeStdout, "Status: FAILED");
-    const raw = error instanceof Error ? error.message : String(error);
-    const firstLine = raw.split(/\r?\n/u, 1)[0] ?? "Unknown error";
     writeLine(
       context.io.writeStderr,
-      `Chromium setup failed: ${sanitizeTerminalText(firstLine, { maximumLength: 240 })}`,
+      `Chromium setup failed: ${sanitiseErrorFirstLine(error, 240)}`,
+    );
+    writeLine(
+      context.io.writeStderr,
+      "Check your network connection and disk space, then rerun \"uiproof setup\" and run \"uiproof doctor\".",
     );
     return EXIT_CODES.executionError;
   }
   writeLine(context.io.writeStdout, "Status: READY");
-  writeLine(context.io.writeStdout, "Chromium is installed and ready for TVDoctor.");
+  writeLine(context.io.writeStdout, "Chromium is installed and ready for UIProof.");
   return EXIT_CODES.success;
 }
 
@@ -3004,8 +2607,9 @@ async function runStart(
     return EXIT_CODES.success;
   }
   if (argumentsAfterCommand.length > 0) {
-    return usageError(context, "start does not accept arguments; use tvdoctor test for scripted runs.");
+    return usageError(context, "start does not accept arguments; use uiproof test for scripted runs.");
   }
+  const { runGuidedStart } = await import("./start.js");
   return await runGuidedStart(context);
 }
 
@@ -3186,36 +2790,16 @@ export async function runCli(
     const { runPublicRouteHealthCommand } = await import("./public-route-health-command.js");
     return await runPublicRouteHealthCommand(argumentsAfterCommand, context,
       async (childArgs) => {
-        let stdout = "";
-        let truncated = false;
-        const exitCode = await runCli(childArgs, { ...context,
-          io: {
-            writeStdout: (part) => {
-              if (stdout.length + part.length <= 1024 * 1024) stdout += part;
-              else truncated = true;
-            },
-            writeStderr: () => { /* Never promote raw app/browser content to public CLI. */ },
-          },
-        });
-        return { exitCode, stdout: truncated ? "" : stdout };
+        const { exitCode, stdout } = await runCliCapturing(childArgs, context);
+        return { exitCode, stdout };
       });
   }
   if (command === "spa-route-health") {
     const { runSpaRouteHealthCommand } = await import("./spa-route-health-command.js");
     return await runSpaRouteHealthCommand(argumentsAfterCommand, context,
       async (childArgs) => {
-        let stdout = "";
-        let truncated = false;
-        const exitCode = await runCli(childArgs, { ...context,
-          io: {
-            writeStdout: (part) => {
-              if (stdout.length + part.length <= 1024 * 1024) stdout += part;
-              else truncated = true;
-            },
-            writeStderr: () => { /* No browser/application content in public CLI JSON. */ },
-          },
-        });
-        return { exitCode, stdout: truncated ? "" : stdout };
+        const { exitCode, stdout } = await runCliCapturing(childArgs, context);
+        return { exitCode, stdout };
       });
   }
   if (command === "boot-health") {
@@ -3223,18 +2807,8 @@ export async function runCli(
     return await runBootHealthCommand(argumentsAfterCommand, context,
       async (childArgs) => {
         if (childArgs[0] !== "qa") return { exitCode: 4, stdout: "" };
-        let stdout = "";
-        let truncated = false;
-        const exitCode = await runCli(childArgs, { ...context,
-          io: {
-            writeStdout: (part) => {
-              if (stdout.length + part.length <= 1024 * 1024) stdout += part;
-              else truncated = true;
-            },
-            writeStderr: () => { /* Never expose raw application, journey or exception data. */ },
-          },
-        });
-        return { exitCode, stdout: truncated ? "" : stdout };
+        const { exitCode, stdout } = await runCliCapturing(childArgs, context);
+        return { exitCode, stdout };
       });
   }
   if (command === "project") {
@@ -3250,14 +2824,21 @@ export async function runCli(
     return await runFindings(argumentsAfterCommand, context);
   }
   if (command === "handoff") {
-    return await runFirstRunHandoffCli(argumentsAfterCommand, context.io);
+    return await (await import("./first-run-handoff.js")).runFirstRunHandoffCli(argumentsAfterCommand, context.io);
   }
 
   if (command === "site") {
-    return await runSiteCommand(argumentsAfterCommand, context);
+    return await (await import("./site-scan.js")).runSiteCommand(argumentsAfterCommand, context);
   }
 
   if (command === "responsive") {
+    if (argumentsAfterCommand.length === 1
+      && (argumentsAfterCommand[0] === "--help" || argumentsAfterCommand[0] === "-h")) {
+      context.io.writeStdout(`${RESPONSIVE_HELP_TEXT}\n`);
+      return EXIT_CODES.success;
+    }
+    // Lazy: responsive-command pulls the Playwright-backed responsive scan.
+    const { runResponsiveCommand } = await import("./responsive-command.js");
     return await runResponsiveCommand(argumentsAfterCommand, context);
   }
 
@@ -3295,7 +2876,7 @@ export async function runCli(
 
   if ((command === "version" || command === "--version" || command === "-V")
     && argumentsAfterCommand.length === 0) {
-    writeLine(context.io.writeStdout, `tvdoctor ${CLI_VERSION}`);
+    writeLine(context.io.writeStdout, `uiproof ${CLI_VERSION}`);
     return EXIT_CODES.success;
   }
 

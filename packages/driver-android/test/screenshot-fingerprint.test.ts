@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { fingerprintScreenshotPng, MAX_SCREENSHOT_PNG_BYTES } from "../src/screenshot-fingerprint.js";
@@ -76,13 +77,35 @@ describe("fingerprintScreenshotPng", () => {
     const width = 3;
     const height = 5;
     const pixels = Array.from({ length: width * height * channels }, (_, index) => (
-      channels === 4 && index % channels === 3 ? 255 : (index * 37) % 256
+      channels === 4 && index % channels === 3 ? (index * 19) % 256 : (index * 37) % 256
     ));
     const image = png(width, height, channels, pixels, [0, 1, 2, 3, 4]);
 
     const first = fingerprintScreenshotPng(image);
     const second = fingerprintScreenshotPng(Buffer.from(image));
     expect(second).toEqual(first);
+    const expectedGrid: number[] = [];
+    for (let gridY = 0; gridY < 9; gridY += 1) {
+      const y = Math.min(height - 1, Math.floor((gridY + 0.5) * height / 9));
+      for (let gridX = 0; gridX < 16; gridX += 1) {
+        const x = Math.min(width - 1, Math.floor((gridX + 0.5) * width / 16));
+        const offset = (y * width + x) * channels;
+        const red = pixels[offset] ?? 0;
+        const green = pixels[offset + 1] ?? 0;
+        const blue = pixels[offset + 2] ?? 0;
+        const alpha = channels === 4 ? pixels[offset + 3] ?? 0 : 255;
+        expectedGrid.push(Math.round((0.2126 * red + 0.7152 * green + 0.0722 * blue) * alpha / 255));
+      }
+    }
+    const expectedMean = expectedGrid.reduce((total, value) => total + value, 0) / expectedGrid.length;
+    const expectedVariance = expectedGrid.reduce((total, value) => total + (value - expectedMean) ** 2, 0)
+      / expectedGrid.length;
+    expect(first).toMatchObject({
+      sha256: createHash("sha256").update(image).digest("hex"),
+      luminanceGrid: expectedGrid,
+      meanLuminance: expectedMean,
+      luminanceVariance: expectedVariance,
+    });
     expect(first).toMatchObject({
       width,
       height,

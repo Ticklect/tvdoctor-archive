@@ -1329,5 +1329,3 @@ export async function runSpaJourneyScan(
   await rename(`${path}.tmp`, path);
   return result;
 }
-
-export const runSpaJourney = runSpaJourneyScan;

@@ -18,6 +18,8 @@ const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_UI_NODES = 4_000;
 const MAX_UI_DEPTH = 96;
 const MAX_TEXT_LENGTH = 2_048;
+// eslint-disable-next-line no-control-regex
+const REMOVABLE_CONTROL_CHARACTERS = /[\u0000-\u0008\u000e-\u001f\u007f]/u;
 
 export const ROKU_DRIVER_CAPABILITIES: ReadonlySet<Capability> = new Set([
   "remote-input",
@@ -76,10 +78,15 @@ interface MutableUiNode {
 
 function boundedText(value: unknown, maximum = MAX_TEXT_LENGTH): string | null {
   if (typeof value !== "string") return null;
-  const trimmed = Array.from(value, (character) => {
-    const code = character.codePointAt(0) ?? 0;
-    return code < 9 || (code > 13 && code < 32) || code === 127 ? "" : character;
-  }).join("").trim();
+  // Most XML-derived text is already free of the control characters removed
+  // below. Avoid allocating an intermediate code-point array for that common
+  // case; keep the original sanitization path for strings that need it.
+  const trimmed = REMOVABLE_CONTROL_CHARACTERS.test(value)
+    ? Array.from(value, (character) => {
+      const code = character.codePointAt(0) ?? 0;
+      return code < 9 || (code > 13 && code < 32) || code === 127 ? "" : character;
+    }).join("").trim()
+    : value.trim();
   return trimmed.length === 0 ? null : trimmed.slice(0, maximum);
 }
 
@@ -94,15 +101,24 @@ function parseCommandResponse(value: unknown): RokuCommandResponse {
   if (record === null || !Number.isInteger(record["status"])) {
     throw new TypeError("Roku WebDriver returned an invalid command response.");
   }
+  const sessionId = record["sessionId"];
+  if (sessionId !== undefined && sessionId !== null && (typeof sessionId !== "string"
+    || sessionId.length === 0 || sessionId.length > 256 || boundedText(sessionId, 256) !== sessionId
+    || sessionId === "." || sessionId === "..")) {
+    throw new TypeError("Roku WebDriver returned an invalid session ID.");
+  }
   return {
-    sessionId: boundedText(record["sessionId"], 256),
+    sessionId: sessionId ?? null,
     status: Number(record["status"]),
     value: record["value"],
   };
 }
 
-function requireSuccess(value: unknown, operation: string): RokuCommandResponse {
+function requireSuccess(value: unknown, operation: string, expectedSession?: string): RokuCommandResponse {
   const response = parseCommandResponse(value);
+  if (expectedSession !== undefined && response.sessionId !== null && response.sessionId !== expectedSession) {
+    throw new Error("Roku WebDriver returned a response for a different session.");
+  }
   if (response.status !== 0) {
     throw new Error(`Roku WebDriver ${operation} failed with status ${String(response.status)}.`);
   }
@@ -179,6 +195,10 @@ export class FetchRokuWebDriverTransport implements RokuWebDriverTransport {
     options: RokuTransportRequestOptions = {},
   ): Promise<unknown> {
     if (!/^\/v1\//u.test(path) && path !== "/status") throw new TypeError("Roku WebDriver request path is outside the supported API prefix.");
+    const base = new URL(`${this.#baseUrl.href.replace(/\/?$/u, "/")}`);
+    const destination = new URL(path.slice(1), base);
+    if (destination.origin !== base.origin || destination.pathname !== `${base.pathname}${path.slice(1)}`
+      || destination.search !== "" || destination.hash !== "") throw new TypeError("Roku WebDriver request path is outside the supported API prefix.");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.#timeoutMs);
     const signal = options.signal === undefined
@@ -188,15 +208,31 @@ export class FetchRokuWebDriverTransport implements RokuWebDriverTransport {
       const init: RequestInit = {
         method,
         signal,
+        redirect: "error",
         ...(body === undefined ? {} : {
           headers: { "Content-Type": "application/json;charset=UTF-8" },
           body: JSON.stringify(body),
         }),
       };
-      const response = await fetch(
-        new URL(path.replace(/^\//u, ""), `${this.#baseUrl.href.replace(/\/?$/u, "/")}`),
-        init,
-      );
+      let response: Response;
+      try {
+        response = await fetch(
+          destination,
+          init,
+        );
+      } catch (error) {
+        if (options.signal?.aborted === true) throw error;
+        const causeCode = (error as { readonly cause?: { readonly code?: unknown } })?.cause?.code;
+        const isNetworkFailure = (error instanceof TypeError && error.message === "fetch failed")
+          || (error instanceof Error && error.name === "AbortError")
+          || causeCode === "ECONNREFUSED" || causeCode === "ECONNRESET"
+          || causeCode === "ETIMEDOUT" || causeCode === "ENOTFOUND";
+        if (!isNetworkFailure) throw error;
+        throw new Error(
+          `Roku WebDriver is not reachable at ${this.#baseUrl.origin} — start the local Roku WebDriver service, then retry. No Roku device was contacted.`,
+          { cause: error },
+        );
+      }
       const text = await boundedResponseText(response, this.#maxResponseBytes);
       if (!response.ok) throw new Error(`Roku WebDriver request failed with HTTP ${String(response.status)}.`);
       if (text.trim() === "") return {};
@@ -214,7 +250,7 @@ export class FetchRokuWebDriverTransport implements RokuWebDriverTransport {
 function elementAttributes(value: unknown): Readonly<Record<string, string>> {
   const record = objectRecord(value);
   if (record === null || !Array.isArray(record["Attr"])) return {};
-  const attributes: Record<string, string> = {};
+  const attributes: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const raw of record["Attr"]) {
     const attribute = objectRecord(raw);
     const name = objectRecord(attribute?.["Name"]);
@@ -240,11 +276,12 @@ function firstAttribute(attributes: Readonly<Record<string, string>>, names: rea
 }
 
 function focusTargetFromElement(value: unknown): FocusTarget | null {
+  if (value === null) return null;
   const tag = elementTag(value);
   const attributes = elementAttributes(value);
   const stableId = firstAttribute(attributes, ["id", "name", "key", "uri"]);
   const name = firstAttribute(attributes, ["text", "title", "label", "name"]);
-  if (tag === null && stableId === null && name === null) return null;
+  if (tag === null && stableId === null && name === null) throw new Error("Roku active element was malformed.");
   return {
     ...(stableId === null ? {} : { stableId }),
     ...(tag === null ? {} : { role: tag }),
@@ -284,16 +321,18 @@ function frozenNode(node: MutableUiNode): UiNodeSnapshot {
 }
 
 export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[] {
+  if (sourceBase64.length > Math.ceil(DEFAULT_MAX_RESPONSE_BYTES / 3) * 4) throw new Error("Roku screen source exceeded the supported decoded byte limit.");
   const decoded = Buffer.from(sourceBase64, "base64");
   if (decoded.length > DEFAULT_MAX_RESPONSE_BYTES) throw new Error("Roku screen source exceeded the supported decoded byte limit.");
-  const xml = decoded.toString("utf8");
+  if (decoded.length === 0 || decoded.toString("base64") !== sourceBase64) throw new Error("Roku screen source contains invalid base64.");
+  const xml = new TextDecoder("utf-8", { fatal: true }).decode(decoded);
   if (/<!DOCTYPE|<!ENTITY/iu.test(xml)) throw new Error("Roku screen source contains unsupported XML declarations.");
   const roots: MutableUiNode[] = [];
   const stack: MutableUiNode[] = [];
   let nodes = 0;
 
   const decodeXmlText = (value: string): string => value.replace(
-    /&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/giu,
+    /&(?:amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)?/gu,
     (entity) => {
       switch (entity.toLowerCase()) {
         case "&amp;": return "&";
@@ -305,16 +344,15 @@ export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[]
           const numeric = entity.startsWith("&#x") || entity.startsWith("&#X")
             ? Number.parseInt(entity.slice(3, -1), 16)
             : Number.parseInt(entity.slice(2, -1), 10);
-          return Number.isSafeInteger(numeric) && numeric >= 0 && numeric <= 0x10ffff
-            ? String.fromCodePoint(numeric)
-            : "";
+          if (!Number.isSafeInteger(numeric) || numeric < 0 || numeric > 0x10ffff || (numeric >= 0xd800 && numeric <= 0xdfff)) throw new Error("Roku screen source contains an invalid XML entity.");
+          return String.fromCodePoint(numeric);
         }
       }
     },
   );
 
   const parseAttributes = (raw: string): Readonly<Record<string, string>> => {
-    const attributes: Record<string, string> = {};
+    const attributes: Record<string, string> = Object.create(null) as Record<string, string>;
     let offset = 0;
     while (offset < raw.length) {
       const whitespace = /^[\t\r\n ]+/u.exec(raw.slice(offset));
@@ -324,7 +362,12 @@ export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[]
       if (match === null) throw new Error("Roku screen source contains malformed XML attributes.");
       if (Object.keys(attributes).length >= 128) throw new Error("Roku screen source exceeded the supported attribute limit.");
       const key = boundedText(match[1], 128);
-      if (key !== null) attributes[key] = decodeXmlText(match[2] ?? match[3] ?? "").slice(0, MAX_TEXT_LENGTH);
+      if (key !== null) {
+        if (Object.hasOwn(attributes, key)) throw new Error("Roku screen source contains duplicate XML attributes.");
+        const value = match[2] ?? match[3] ?? "";
+        if (value.includes("<")) throw new Error("Roku screen source contains malformed XML attributes.");
+        attributes[key] = decodeXmlText(value).slice(0, MAX_TEXT_LENGTH);
+      }
       offset += match[0].length;
     }
     return attributes;
@@ -335,6 +378,7 @@ export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[]
     if (nodes > MAX_UI_NODES) throw new Error("Roku screen source exceeded the supported node limit.");
     if (stack.length >= MAX_UI_DEPTH) throw new Error("Roku screen source exceeded the supported depth limit.");
     const parent = stack.at(-1);
+    if (parent === undefined && roots.length !== 0) throw new Error("Roku screen source contains multiple XML roots.");
     const index = parent?.children.length ?? roots.length;
     const parentPath = parent?.path ?? "";
     const safeTag = boundedText(tagName, 128) ?? "node";
@@ -355,6 +399,7 @@ export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[]
     const nextTag = xml.indexOf("<", cursor);
     if (nextTag < 0) {
       const current = stack.at(-1);
+      if (current === undefined && xml.slice(cursor).trim() !== "") throw new Error("Roku screen source contains text outside its XML root.");
       if (current !== undefined && current.text.length < MAX_TEXT_LENGTH) {
         current.text += decodeXmlText(xml.slice(cursor)).slice(0, MAX_TEXT_LENGTH - current.text.length);
       }
@@ -362,6 +407,7 @@ export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[]
     }
     if (nextTag > cursor) {
       const current = stack.at(-1);
+      if (current === undefined && xml.slice(cursor, nextTag).trim() !== "") throw new Error("Roku screen source contains text outside its XML root.");
       if (current !== undefined && current.text.length < MAX_TEXT_LENGTH) {
         current.text += decodeXmlText(xml.slice(cursor, nextTag)).slice(0, MAX_TEXT_LENGTH - current.text.length);
       }
@@ -378,8 +424,16 @@ export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[]
       cursor = end + 2;
       continue;
     }
-    const end = xml.indexOf(">", nextTag + 1);
-    if (end < 0) throw new Error("Roku screen source contains an unterminated XML tag.");
+    let end = nextTag + 1;
+    let quote: string | null = null;
+    for (; end < xml.length; end += 1) {
+      const character = xml[end];
+      if (quote !== null) {
+        if (character === quote) quote = null;
+      } else if (character === '"' || character === "'") quote = character;
+      else if (character === ">") break;
+    }
+    if (end === xml.length) throw new Error("Roku screen source contains an unterminated XML tag.");
     const inside = xml.slice(nextTag + 1, end).trim();
     if (inside.startsWith("/")) {
       const closingName = inside.slice(1).trim();
@@ -398,12 +452,12 @@ export function parseRokuSource(sourceBase64: string): readonly UiNodeSnapshot[]
     cursor = end + 1;
   }
   if (stack.length !== 0) throw new Error("Roku screen source contains unclosed XML tags.");
+  if (roots.length === 0) throw new Error("Roku screen source contains no XML root.");
   return roots.map(frozenNode);
 }
 
-function currentAppLocation(value: unknown): string | null {
-  const response = parseCommandResponse(value);
-  if (response.status !== 0) return null;
+function currentAppLocation(value: unknown, sessionId: string): string | null {
+  const response = requireSuccess(value, "current app", sessionId);
   const first = Array.isArray(response.value) ? response.value[0] : response.value;
   const record = objectRecord(first);
   if (record === null) return null;
@@ -418,6 +472,8 @@ export class RokuTvDriver implements TVDoctorDriver {
   readonly #transport: RokuWebDriverTransport;
   #sessionId: string | null = null;
   #lastApp: AppReference | null = null;
+  #operations: Promise<void> = Promise.resolve();
+  #cleanupPending = false;
 
   constructor(options: RokuTvDriverOptions) {
     this.#deviceIp = options.deviceIp.trim();
@@ -433,7 +489,15 @@ export class RokuTvDriver implements TVDoctorDriver {
     );
   }
 
+  #serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.#operations.then(operation);
+    this.#operations = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
   async #session(options: DriverOperationOptions = {}): Promise<string> {
+    options.signal?.throwIfAborted();
+    if (this.#cleanupPending) throw new Error("Roku session cleanup must succeed before further operations.");
     if (this.#sessionId !== null) return this.#sessionId;
     const response = requireSuccess(
       await this.#transport.request("POST", "/v1/session", { ip: this.#deviceIp }, options),
@@ -449,35 +513,50 @@ export class RokuTvDriver implements TVDoctorDriver {
   }
 
   async launch(app: AppReference, options: DriverOperationOptions = {}): Promise<void> {
+    return this.#serialize(() => this.#launch(app, options));
+  }
+
+  async #launch(app: AppReference, options: DriverOperationOptions): Promise<void> {
     const channelId = app.id.trim();
     if (channelId.length === 0 || channelId.length > 256 || /\s/u.test(channelId) || channelId.includes("\u0000")) {
       throw new TypeError("Roku app id must be a bounded non-empty channel identifier.");
     }
     const sessionId = await this.#session(options);
+    options.signal?.throwIfAborted();
     requireSuccess(
       await this.#transport.request("POST", `/v1/session/${encodeURIComponent(sessionId)}/launch`, { channelId }, options),
-      "launch",
+      "launch", sessionId,
     );
     this.#lastApp = { id: channelId };
   }
 
   async reset(strategy: ResetStrategy, options: DriverOperationOptions = {}): Promise<void> {
-    if (strategy === "clear-data") throw new Error("Roku clear-data reset is not supported by this adapter.");
-    if (this.#lastApp === null) throw new Error("Roku reset requires a previously launched app.");
-    await this.launch(this.#lastApp, options);
+    return this.#serialize(async () => {
+      if (strategy === "clear-data") throw new Error("Roku clear-data reset is not supported by this adapter.");
+      if (this.#lastApp === null) throw new Error("Roku reset requires a previously launched app.");
+      await this.#launch(this.#lastApp, options);
+    });
   }
 
   async press(key: RemoteKey, options: DriverOperationOptions = {}): Promise<ActionResult> {
+    return this.#serialize(() => this.#press(key, options));
+  }
+
+  async #press(key: RemoteKey, options: DriverOperationOptions): Promise<ActionResult> {
     const button = ROKU_REMOTE_KEY_MAP[key];
-    const inputSentAtMs = performance.now();
+    let inputSentAtMs = performance.now();
+    let dispatchAttempted = false;
     if (button === undefined) {
       return { key, outcome: "unsupported", timing: { inputSentAtMs }, message: `Roku WebDriver does not expose ${key} through this adapter.` };
     }
     try {
       const sessionId = await this.#session(options);
+      options.signal?.throwIfAborted();
+      inputSentAtMs = performance.now();
+      dispatchAttempted = true;
       requireSuccess(
         await this.#transport.request("POST", `/v1/session/${encodeURIComponent(sessionId)}/press`, { button }, options),
-        `${key} press`,
+        `${key} press`, sessionId,
       );
       const settledAtMs = performance.now();
       return {
@@ -486,7 +565,6 @@ export class RokuTvDriver implements TVDoctorDriver {
         timing: {
           inputSentAtMs,
           firstResponseAtMs: settledAtMs,
-          screenSettledAtMs: settledAtMs,
           profile: {
             baselineSource: "unavailable",
             captureCount: 0,
@@ -498,7 +576,7 @@ export class RokuTvDriver implements TVDoctorDriver {
     } catch (error) {
       return {
         key,
-        outcome: "failed",
+        outcome: dispatchAttempted ? "inconclusive" : "failed",
         timing: { inputSentAtMs },
         message: boundedText(error instanceof Error ? error.message : String(error), 1_024) ?? "Roku WebDriver input failed.",
       };
@@ -506,7 +584,12 @@ export class RokuTvDriver implements TVDoctorDriver {
   }
 
   async snapshot(options: DriverOperationOptions = {}): Promise<StateSnapshot> {
+    return this.#serialize(() => this.#snapshot(options));
+  }
+
+  async #snapshot(options: DriverOperationOptions): Promise<StateSnapshot> {
     const sessionId = await this.#session(options);
+    options.signal?.throwIfAborted();
     const prefix = `/v1/session/${encodeURIComponent(sessionId)}`;
     const [locationResult, focusResult, sourceResult] = await Promise.allSettled([
       this.#transport.request("GET", `${prefix}/current_app`, undefined, options),
@@ -514,11 +597,18 @@ export class RokuTvDriver implements TVDoctorDriver {
       this.#transport.request("GET", `${prefix}/source`, undefined, options),
     ]);
 
-    const location = locationResult.status === "fulfilled" ? currentAppLocation(locationResult.value) : null;
+    let location: string | null = null;
+    if (locationResult.status === "fulfilled") {
+      try {
+        location = currentAppLocation(locationResult.value, sessionId);
+      } catch {
+        // Preserve the independently retrieved focus and hierarchy observations.
+      }
+    }
     let focusedElement;
     if (focusResult.status === "fulfilled") {
       try {
-        const response = requireSuccess(focusResult.value, "active element");
+        const response = requireSuccess(focusResult.value, "active element", sessionId);
         focusedElement = availableObservation(focusTargetFromElement(response.value));
       } catch (error) {
         focusedElement = unavailableObservation(boundedText(error instanceof Error ? error.message : String(error), 512) ?? "Active element unavailable.");
@@ -530,15 +620,32 @@ export class RokuTvDriver implements TVDoctorDriver {
     let uiTree;
     if (sourceResult.status === "fulfilled") {
       try {
-        const response = requireSuccess(sourceResult.value, "screen source");
-        const source = boundedText(response.value, DEFAULT_MAX_RESPONSE_BYTES * 2);
-        if (source === null) throw new Error("Roku screen source was empty.");
+        const response = requireSuccess(sourceResult.value, "screen source", sessionId);
+        const source = response.value;
+        if (typeof source !== "string" || source.length === 0) throw new Error("Roku screen source was empty or invalid.");
         uiTree = availableObservation(parseRokuSource(source));
       } catch (error) {
         uiTree = unavailableObservation(boundedText(error instanceof Error ? error.message : String(error), 512) ?? "Roku screen source unavailable.");
       }
     } else {
       uiTree = unavailableObservation("Roku screen source request failed.");
+    }
+
+    // Independent endpoints cannot prove an atomic snapshot. Reject explicit
+    // contradictory focus identities rather than treating them as coherent.
+    if (focusedElement.status === "available" && uiTree.status === "available") {
+      const focusedIds: string[] = [];
+      const collect = (node: UiNodeSnapshot): void => {
+        if (node.focused === true && node.stableId !== null) focusedIds.push(node.stableId);
+        node.children.forEach(collect);
+      };
+      uiTree.value.forEach(collect);
+      const activeId = focusedElement.value?.stableId;
+      if (focusedIds.length > 0 && (focusedElement.value === null || (activeId !== undefined && !focusedIds.includes(activeId)))) {
+        const reason = "Roku active element and screen source disagree about focus.";
+        focusedElement = unavailableObservation(reason);
+        uiTree = unavailableObservation(reason);
+      }
     }
 
     return {
@@ -550,9 +657,14 @@ export class RokuTvDriver implements TVDoctorDriver {
   }
 
   async close(options: DriverOperationOptions = {}): Promise<void> {
-    if (this.#sessionId === null) return;
-    const sessionId = this.#sessionId;
-    this.#sessionId = null;
-    await this.#transport.request("DELETE", `/v1/session/${encodeURIComponent(sessionId)}`, undefined, options);
+    return this.#serialize(async () => {
+      if (this.#sessionId === null) return;
+      options.signal?.throwIfAborted();
+      const sessionId = this.#sessionId;
+      this.#cleanupPending = true;
+      requireSuccess(await this.#transport.request("DELETE", `/v1/session/${encodeURIComponent(sessionId)}`, undefined, options), "session cleanup", sessionId);
+      this.#sessionId = null;
+      this.#cleanupPending = false;
+    });
   }
 }

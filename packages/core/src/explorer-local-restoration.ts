@@ -5,9 +5,11 @@ import {
   type NormalisedActionSettlingOptions,
 } from "./action-settling.js";
 import type {
+  DirectionalReplayHintProvider,
   ExplorationTermination,
   RestorationFailureSubtype,
   RestorationRejectionReason,
+  RestorationStateDiagnostic,
 } from "./explorer-contracts.js";
 import {
   restorationStateDiagnostic,
@@ -21,11 +23,39 @@ import {
   type RestoreResult,
 } from "./explorer-restoration.js";
 import {
+  findShortestVerifiedPath,
   IncrementalVerifiedPathIndex,
   type VerifiedStateEdge,
 } from "./verified-path.js";
 
 const SAFE_LOCAL_RESTORATION_KEYS = new Set<RemoteKey>(["UP", "DOWN", "LEFT", "RIGHT"]);
+const KEYBOARD_FOCUS_REPLAY_KEYS = new Set<RemoteKey>(["TAB", "SHIFT_TAB"]);
+
+function findShortcut(
+  edges: readonly VerifiedStateEdge[],
+  source: string,
+  destination: string,
+  actionOrder: readonly RemoteKey[],
+  maxSteps: number,
+  findVerifiedSuffix: (identity: string) => readonly VerifiedStateEdge[] | null,
+): { readonly path: readonly VerifiedStateEdge[]; readonly hintSteps: number } | null {
+  const direct = findShortestVerifiedPath(edges, source, destination, actionOrder);
+  if (direct !== null && direct.length <= maxSteps) return { path: direct, hintSteps: direct.length };
+
+  // When the destination is on another surface, use hints only to reach
+  // an observed path. Its remaining checkpoints use the normal replay proof.
+  let best = null;
+  let limit = maxSteps;
+  for (const junction of new Set(edges.map((edge) => edge.toIdentity))) {
+    const prefix = findShortestVerifiedPath(edges, source, junction, actionOrder);
+    if (prefix === null || prefix.length === 0 || prefix.length >= limit) continue;
+    const suffix = findVerifiedSuffix(junction);
+    if (suffix === null || prefix.length + suffix.length > limit) continue;
+    best = { path: [...prefix, ...suffix], hintSteps: prefix.length };
+    limit = best.path.length - 1;
+  }
+  return best;
+}
 
 interface VerifiedLocalRestorationContext {
   readonly enabled: boolean;
@@ -44,6 +74,8 @@ interface VerifiedLocalRestorationContext {
     restorationCycleNumber: number,
   ) => Promise<RestoreResult>;
   readonly workBudgetTermination: () => ExplorationTermination | null;
+  readonly remainingPhysicalActions?: () => number;
+  readonly directionalReplayHints?: DirectionalReplayHintProvider;
   readonly withinDurationBudget: <T>(operation: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   readonly signalAborted: () => boolean;
   readonly fingerprintSnapshot: (snapshot: StateSnapshot) => ComputedSnapshotFingerprint;
@@ -57,6 +89,8 @@ interface VerifiedLocalRestorationContext {
   readonly onPathRestoration: () => void;
   readonly onFallback: () => void;
   readonly onDiagnostic: (diagnostic: PendingRestorationDiagnostic) => void;
+  /** A full diagnostic tree walk is unnecessary once the bounded ledger is full. */
+  readonly shouldCollectDiagnosticDetails?: () => boolean;
 }
 
 export interface VerifiedLocalRestorer {
@@ -84,6 +118,22 @@ export function createVerifiedLocalRestorer(
   let restorationCycleNumber = 0;
   const verifiedPaths = new IncrementalVerifiedPathIndex(context.actionOrder);
   const verifiedEdgeKeys = new Set<string>();
+  const observedDirections = new Map<string, string | null>();
+  let shortcutsDisabled = false;
+
+  /**
+   * Diagnostics are still reported (for attempt counting) once the bounded
+   * ledger is full, but their expensive tree walks are skipped; the recorder
+   * discards those payloads anyway. When collecting, output is unchanged.
+   */
+  const stateDiagnostic = (
+    snapshot: StateSnapshot,
+    fingerprint?: ComputedSnapshotFingerprint,
+  ): RestorationStateDiagnostic | undefined => (
+    (context.shouldCollectDiagnosticDetails?.() ?? true)
+      ? restorationStateDiagnostic(snapshot, fingerprint)
+      : undefined
+  );
 
   const clearLive = (): void => {
     trustedLiveSnapshot = null;
@@ -94,7 +144,16 @@ export function createVerifiedLocalRestorer(
     trustedLiveIdentity = identity;
   };
   const recordEdge = (edge: VerifiedStateEdge): void => {
-    if (!context.enabled || !context.allowPathRestoration || !SAFE_LOCAL_RESTORATION_KEYS.has(edge.key)) return;
+    if (!context.enabled || !context.allowPathRestoration) return;
+    const keyboardReplay = KEYBOARD_FOCUS_REPLAY_KEYS.has(edge.key) && context.rootReplayActions.has(edge.key);
+    if (!SAFE_LOCAL_RESTORATION_KEYS.has(edge.key) && !keyboardReplay) return;
+    if (context.directionalReplayHints !== undefined && SAFE_LOCAL_RESTORATION_KEYS.has(edge.key)) {
+      const direction = JSON.stringify([edge.fromIdentity, edge.key]);
+      const actual = edge.expandable ? edge.toIdentity : null;
+      const previous = observedDirections.get(direction);
+      observedDirections.set(direction, previous === undefined || previous === actual ? actual : null);
+    }
+    if (!edge.expandable) return;
     const key = `${edge.fromIdentity}\u001f${edge.key}\u001f${edge.toIdentity}`;
     if (verifiedEdgeKeys.has(key)) return;
     verifiedEdgeKeys.add(key);
@@ -105,14 +164,16 @@ export function createVerifiedLocalRestorer(
 
   const rootRestore = async (entry: QueueEntry, cycleNumber: number): Promise<RestoreResult> => {
     const startedAt = context.monotonicNow();
-    const before = trustedLiveSnapshot === null
-      ? undefined
-      : restorationStateDiagnostic(trustedLiveSnapshot);
     const unsafeKey = context.enabled
       ? entry.sequence.find((key) => !context.rootReplayActions.has(key))
       : undefined;
-    const expected = restorationStateDiagnostic(entry.state.representativeSnapshot);
     if (unsafeKey !== undefined) {
+      // Diagnostics are only used by this rejection record; computing them
+      // before the unsafe check paid two tree walks per successful cycle.
+      const before = trustedLiveSnapshot === null
+        ? undefined
+        : stateDiagnostic(trustedLiveSnapshot);
+      const expected = stateDiagnostic(entry.state.representativeSnapshot);
       context.onDiagnostic({
         restorationCycleNumber: cycleNumber,
         traversalDepth: entry.state.firstSeenDepth,
@@ -122,7 +183,7 @@ export function createVerifiedLocalRestorer(
         elapsedMs: context.durationSince(startedAt),
         actionHistory: entry.sequence,
         ...(before === undefined ? {} : { before }),
-        expected,
+        ...(expected === undefined ? {} : { expected }),
         history: before === undefined ? [] : [before],
         subtype: "strategy-exhausted",
         rejectionReason: "unsafe-root-replay",
@@ -161,7 +222,8 @@ export function createVerifiedLocalRestorer(
       const startedAt = context.monotonicNow();
       const before = trustedLiveSnapshot === null
         ? undefined
-        : restorationStateDiagnostic(trustedLiveSnapshot);
+        : stateDiagnostic(trustedLiveSnapshot);
+      const expected = stateDiagnostic(entry.state.representativeSnapshot);
       context.onDiagnostic({
         restorationCycleNumber: cycleNumber,
         traversalDepth: entry.state.firstSeenDepth,
@@ -171,7 +233,7 @@ export function createVerifiedLocalRestorer(
         elapsedMs: context.durationSince(startedAt),
         actionHistory: entry.sequence,
         ...(before === undefined ? {} : { before }),
-        expected: restorationStateDiagnostic(entry.state.representativeSnapshot),
+        ...(expected === undefined ? {} : { expected }),
         history: before === undefined ? [] : [before],
         subtype: "strategy-exhausted",
         rejectionReason: "root-fallback-disabled",
@@ -195,11 +257,11 @@ export function createVerifiedLocalRestorer(
 
   const restore = async (entry: QueueEntry): Promise<RestoreResult> => {
     const cycleNumber = ++restorationCycleNumber;
-    const expected = restorationStateDiagnostic(entry.state.representativeSnapshot);
     if (!context.enabled) return rootRestore(entry, cycleNumber);
+    const expected = stateDiagnostic(entry.state.representativeSnapshot);
     if (trustedLiveSnapshot !== null && trustedLiveIdentity === entry.state.identity) {
       const startedAt = context.monotonicNow();
-      const before = restorationStateDiagnostic(trustedLiveSnapshot);
+      const before = stateDiagnostic(trustedLiveSnapshot);
       let freshSnapshot: StateSnapshot;
       try {
         freshSnapshot = await context.withinDurationBudget(
@@ -216,9 +278,9 @@ export function createVerifiedLocalRestorer(
           status: "failed",
           elapsedMs: context.durationSince(startedAt),
           actionHistory: [],
-          before,
-          expected,
-          history: [before],
+          ...(before === undefined ? {} : { before }),
+          ...(expected === undefined ? {} : { expected }),
+          history: before === undefined ? [] : [before],
           subtype: interrupted ? "interrupted" : timedOut ? "timeout" : "operation-failed",
           rejectionReason: interrupted ? "interrupted" : timedOut
             ? "duration-budget-exhausted" : "local-path-action-error",
@@ -240,7 +302,7 @@ export function createVerifiedLocalRestorer(
         return fallbackToRoot(entry, cycleNumber, true);
       }
       const observed = context.fingerprintSnapshot(freshSnapshot);
-      const after = restorationStateDiagnostic(freshSnapshot, observed);
+      const after = stateDiagnostic(freshSnapshot, observed);
       if (observed.stateIdentity === entry.state.identity) {
         context.onDiagnostic({
           restorationCycleNumber: cycleNumber,
@@ -250,10 +312,12 @@ export function createVerifiedLocalRestorer(
           status: "success",
           elapsedMs: context.durationSince(startedAt),
           actionHistory: [],
-          before,
-          after,
-          expected,
-          history: [before, after],
+          ...(before === undefined ? {} : { before }),
+          ...(after === undefined ? {} : { after }),
+          ...(expected === undefined ? {} : { expected }),
+          history: [before, after].filter(
+            (diagnostic): diagnostic is RestorationStateDiagnostic => diagnostic !== undefined,
+          ),
         });
         observeLive(freshSnapshot, observed.stateIdentity);
         context.onStateReuse();
@@ -267,10 +331,12 @@ export function createVerifiedLocalRestorer(
         status: "failed",
         elapsedMs: context.durationSince(startedAt),
         actionHistory: [],
-        before,
-        after,
-        expected,
-        history: [before, after],
+        ...(before === undefined ? {} : { before }),
+        ...(after === undefined ? {} : { after }),
+        ...(expected === undefined ? {} : { expected }),
+        history: [before, after].filter(
+          (diagnostic): diagnostic is RestorationStateDiagnostic => diagnostic !== undefined,
+        ),
         subtype: "navigation-diverged",
         rejectionReason: "local-path-edge-diverged",
       });
@@ -282,8 +348,12 @@ export function createVerifiedLocalRestorer(
       const localStartedAt = context.monotonicNow();
       const localBefore = trustedLiveSnapshot === null
         ? undefined
-        : restorationStateDiagnostic(trustedLiveSnapshot);
+        : stateDiagnostic(trustedLiveSnapshot);
       const history = localBefore === undefined ? [] : [localBefore];
+      const pushHistoryDiagnostic = (snapshot: StateSnapshot, fingerprint?: ComputedSnapshotFingerprint): void => {
+        const diagnostic = stateDiagnostic(snapshot, fingerprint);
+        if (diagnostic !== undefined) history.push(diagnostic);
+      };
       const actionHistory: RemoteKey[] = [];
       let localAfterSnapshot = trustedLiveSnapshot;
       const recordLocalFailure = (
@@ -293,7 +363,8 @@ export function createVerifiedLocalRestorer(
       ): void => {
         const after = localAfterSnapshot === null
           ? undefined
-          : restorationStateDiagnostic(localAfterSnapshot);
+          : stateDiagnostic(localAfterSnapshot);
+        const localExpected = stateDiagnostic(expectedSnapshot);
         context.onDiagnostic({
           restorationCycleNumber: cycleNumber,
           traversalDepth: entry.state.firstSeenDepth,
@@ -304,13 +375,13 @@ export function createVerifiedLocalRestorer(
           actionHistory,
           ...(localBefore === undefined ? {} : { before: localBefore }),
           ...(after === undefined ? {} : { after }),
-          expected: restorationStateDiagnostic(expectedSnapshot),
+          ...(localExpected === undefined ? {} : { expected: localExpected }),
           history,
           subtype,
           rejectionReason,
         });
       };
-      const path = verifiedPaths.find(trustedLiveIdentity, entry.state.identity);
+      let path = verifiedPaths.find(trustedLiveIdentity, entry.state.identity);
       // Prefer local reconstruction only when it cannot consume *more remote
       // inputs* than the proven root path. Reset latency and keypress cost vary
       // per device, but spending extra keys can prematurely hit Deep's strict
@@ -318,8 +389,42 @@ export function createVerifiedLocalRestorer(
       // unsafe or explicitly disabled, retain the local path as the only route.
       const rootReplayPermitted = context.allowRootRestorationFallback
         && entry.sequence.every((key) => context.rootReplayActions.has(key));
+      let checkShortcutScope: ((snapshot: StateSnapshot) => boolean) | undefined;
+      let shortcutSteps = 0;
+      const remaining = context.remainingPhysicalActions?.() ?? 0;
+      if (!shortcutsDisabled && rootReplayPermitted && trustedLiveSnapshot !== null
+        && path?.length !== 1 && remaining > entry.sequence.length + 1) {
+        const proposal = context.directionalReplayHints?.({
+          sourceSnapshot: trustedLiveSnapshot,
+          sourceIdentity: trustedLiveIdentity,
+          targetIdentity: entry.state.identity,
+          states: context.stateByIdentity,
+        });
+        if (proposal && proposal.edges.length <= 128) {
+          const edges = proposal.edges.filter((edge) => {
+            const observed = observedDirections.get(JSON.stringify([edge.fromIdentity, edge.key]));
+            return SAFE_LOCAL_RESTORATION_KEYS.has(edge.key) && context.rootReplayActions.has(edge.key)
+              && context.stateByIdentity.has(edge.fromIdentity) && context.stateByIdentity.has(edge.toIdentity)
+              && (observed === undefined || observed === edge.toIdentity);
+          });
+          const candidate = findShortcut(
+            edges, trustedLiveIdentity, entry.state.identity, context.actionOrder,
+            Math.min(entry.sequence.length + 2, remaining - entry.sequence.length - 1),
+            (junction) => {
+              const suffix = verifiedPaths.find(junction, entry.state.identity);
+              return suffix?.every((edge) => context.rootReplayActions.has(edge.key)) === true ? suffix : null;
+            },
+          );
+          // Reserve the original root route plus one exploration input if the guess fails.
+          if (candidate && (path === null || candidate.path.length < path.length || path.length > entry.sequence.length)) {
+            path = candidate.path;
+            shortcutSteps = candidate.hintSteps;
+            checkShortcutScope = proposal.stillValid;
+          }
+        }
+      }
       const worthwhilePath = path !== null && path.length > 0
-        && (!rootReplayPermitted || path.length <= entry.sequence.length);
+        && (!rootReplayPermitted || path.length <= entry.sequence.length || checkShortcutScope !== undefined);
       // A disconnected/longer verified path is a route-selection miss, not a
       // failed restoration. Root reconstruction remains the next strategy.
       if (worthwhilePath && path !== null) {
@@ -355,15 +460,32 @@ export function createVerifiedLocalRestorer(
                 },
               };
             }
-            actionHistory.push(edge.key);
-            context.onReplayAction();
             let observation: Awaited<ReturnType<typeof pressAndObserve>>;
+            const checkingSource = actionHistory.length === 0;
             try {
-              observation = await context.withinDurationBudget((signal) => pressAndObserve(
-                context.measuredDriver,
-                edge.key,
-                { ...context.settling, signal },
-              ));
+              if (checkingSource) {
+                // Focus or route changes can occur between actions. Establish
+                // the path's source before delivering the first physical key.
+                const fresh = await context.withinDurationBudget((signal) => context.measuredDriver.snapshot({ signal }));
+                const observed = context.fingerprintSnapshot(fresh);
+                localAfterSnapshot = fresh;
+                pushHistoryDiagnostic(fresh, observed);
+                if (observed.stateIdentity !== edge.fromIdentity || checkShortcutScope?.(fresh) === false) {
+                  const expectedSnapshot = context.stateByIdentity.get(edge.fromIdentity)?.representativeSnapshot;
+                  failure = {
+                    subtype: "navigation-diverged",
+                    rejectionReason: "local-path-edge-diverged",
+                    ...(expectedSnapshot === undefined ? {} : { expectedSnapshot }),
+                  };
+                  break;
+                }
+                observeLive(fresh, observed.stateIdentity);
+              }
+              observation = await context.withinDurationBudget((signal) => {
+                actionHistory.push(edge.key);
+                context.onReplayAction();
+                return pressAndObserve(context.measuredDriver, edge.key, { ...context.settling, signal });
+              });
             } catch (error) {
               if (context.signalAborted()) {
                 recordLocalFailure("interrupted", "interrupted");
@@ -389,7 +511,8 @@ export function createVerifiedLocalRestorer(
                   ),
                 };
               }
-              const expectedSnapshot = context.stateByIdentity.get(edge.toIdentity)?.representativeSnapshot;
+              const expectedIdentity = checkingSource && actionHistory.length === 0 ? edge.fromIdentity : edge.toIdentity;
+              const expectedSnapshot = context.stateByIdentity.get(expectedIdentity)?.representativeSnapshot;
               failure = {
                 subtype: "operation-failed",
                 rejectionReason: "local-path-action-error",
@@ -400,7 +523,7 @@ export function createVerifiedLocalRestorer(
             context.onSettlingObservation(observation.snapshotsObserved, observation.settled);
             localAfterSnapshot = observation.snapshot;
             if (!observation.settled) {
-              history.push(restorationStateDiagnostic(observation.snapshot));
+              pushHistoryDiagnostic(observation.snapshot);
               const expectedSnapshot = context.stateByIdentity.get(edge.toIdentity)?.representativeSnapshot;
               failure = {
                 subtype: "timeout",
@@ -411,7 +534,7 @@ export function createVerifiedLocalRestorer(
             }
             if (observation.actionResult.key !== edge.key
               || observation.actionResult.outcome !== "applied") {
-              history.push(restorationStateDiagnostic(observation.snapshot));
+              pushHistoryDiagnostic(observation.snapshot);
               const expectedSnapshot = context.stateByIdentity.get(edge.toIdentity)?.representativeSnapshot;
               failure = {
                 subtype: "navigation-diverged",
@@ -422,8 +545,9 @@ export function createVerifiedLocalRestorer(
             }
             const observed = context.fingerprintSnapshot(observation.snapshot);
             observeLive(observation.snapshot, observed.stateIdentity);
-            history.push(restorationStateDiagnostic(observation.snapshot, observed));
-            if (observed.stateIdentity !== edge.toIdentity) {
+            pushHistoryDiagnostic(observation.snapshot, observed);
+            if (observed.stateIdentity !== edge.toIdentity
+              || (actionHistory.length <= shortcutSteps && checkShortcutScope?.(observation.snapshot) === false)) {
               const expectedSnapshot = context.stateByIdentity.get(edge.toIdentity)?.representativeSnapshot;
               failure = {
                 subtype: "navigation-diverged",
@@ -437,7 +561,7 @@ export function createVerifiedLocalRestorer(
           context.onReplayDuration(context.durationSince(startedAt));
         }
         if (failure === null && trustedLiveSnapshot !== null && trustedLiveIdentity === entry.state.identity) {
-          const after = restorationStateDiagnostic(trustedLiveSnapshot);
+          const after = stateDiagnostic(trustedLiveSnapshot);
           context.onDiagnostic({
             restorationCycleNumber: cycleNumber,
             traversalDepth: entry.state.firstSeenDepth,
@@ -447,8 +571,8 @@ export function createVerifiedLocalRestorer(
             elapsedMs: context.durationSince(localStartedAt),
             actionHistory,
             ...(localBefore === undefined ? {} : { before: localBefore }),
-            after,
-            expected,
+            ...(after === undefined ? {} : { after }),
+            ...(expected === undefined ? {} : { expected }),
             history,
           });
           context.onPathRestoration();
@@ -463,6 +587,7 @@ export function createVerifiedLocalRestorer(
             failure.expectedSnapshot ?? entry.state.representativeSnapshot,
           );
         }
+        if (checkShortcutScope !== undefined) shortcutsDisabled = true;
         clearLive();
         return fallbackToRoot(entry, cycleNumber, true);
       }

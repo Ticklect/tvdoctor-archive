@@ -361,7 +361,7 @@ async function main() {
   assertCompletePhysicalReport(report, detectedPlatform);
   const tvdoctorCommit = run("git", ["rev-parse", "HEAD"]);
   if (!/^[a-f0-9]{40}$/u.test(tvdoctorCommit)) {
-    throw new Error("Could not record the exact TVDoctor Git commit for physical-device proof.");
+    throw new Error("Could not record the exact UIProof Git commit for physical-device proof.");
   }
   const proof = buildPhysicalDeviceProof({
     properties,

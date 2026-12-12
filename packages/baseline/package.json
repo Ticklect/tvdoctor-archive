@@ -2,7 +2,7 @@
   "name": "@tvdoctor/baseline",
   "version": "0.1.0",
   
-  "description": "Fail-closed semantic baseline comparison for TVDoctor reports.",
+  "description": "Fail-closed semantic baseline comparison for UIProof reports.",
   "keywords": [
     "tvdoctor",
     "tv",
@@ -11,13 +11,13 @@
     "regression"
   ],
   "license": "AGPL-3.0-only",
-  "homepage": "https://github.com/Ticklect/tvdoctor#readme",
+  "homepage": "https://github.com/Ticklect/UIProof#readme",
   "bugs": {
-    "url": "https://github.com/Ticklect/tvdoctor/issues"
+    "url": "https://github.com/Ticklect/UIProof/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Ticklect/tvdoctor.git",
+    "url": "git+https://github.com/Ticklect/UIProof.git",
     "directory": "packages/baseline"
   },
   "publishConfig": {
@@ -48,7 +48,8 @@
     "prepack": "npm run build -- --force"
   },
   "dependencies": {
-    "@tvdoctor/protocol": "0.1.0"
+    "@tvdoctor/protocol": "0.1.0",
+    "@tvdoctor/reporters": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "26.5.0",

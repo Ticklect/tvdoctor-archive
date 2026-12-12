@@ -1,16 +1,16 @@
 # LG webOS TV qualification boundary
 
-TVDoctor does not currently ship an LG webOS TV driver.
+UIProof does not currently ship an LG webOS TV driver.
 
 LG's current webOS CLI provides supported development operations such as device
 configuration, app installation, launch/termination, system information, and Web
 Inspector access. Those primitives are useful for setup and debugging, but the
 documented CLI surface does not by itself provide the complete deterministic
-remote-input plus focused-semantic-state contract that TVDoctor's automatic graph
+remote-input plus focused-semantic-state contract that UIProof's automatic graph
 explorer needs.
 
 The older webOS TV CLI has been deprecated in favour of the current webOS CLI, so
-new TVDoctor work should target the maintained toolchain rather than depending on
+new UIProof work should target the maintained toolchain rather than depending on
 deprecated commands.
 
 ## What would be required
@@ -27,5 +27,5 @@ Before adding `@tvdoctor/driver-webos`, prove a maintained mechanism that can:
    exploration/report/replay tests on a named webOS TV version.
 
 Web Inspector DOM access may become part of a web-app adapter if it can be
-connected and stabilized through supported tooling, but TVDoctor should not claim
+connected and stabilized through supported tooling, but UIProof should not claim
 webOS support from simulator rendering or install/launch success alone.

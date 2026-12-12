@@ -1,6 +1,6 @@
 # Baselines and CI
 
-TVDoctor is most useful when automatic remote-navigation discovery becomes a
+UIProof is most useful when automatic remote-navigation discovery becomes a
 repeatable release check: explore the app, fail closed if coverage is incomplete,
 and compare the complete result with a reviewed baseline.
 
@@ -43,7 +43,7 @@ application server has started and become ready:
 
 ```yaml
 - name: Check TV remote navigation
-  uses: Ticklect/tvdoctor@v0.1.0
+  uses: Ticklect/UIProof@v0.1.0
   with:
     target: http://127.0.0.1:3000
     pack: navigation
@@ -65,7 +65,7 @@ outputs and reviewed-baseline auto-discovery. External repositories should use
 those features only after they are present in a later published tag; pinning the
 moving `main` branch would trade away reproducibility.
 
-With that unreleased Action, TVDoctor can also scan the checked-out source tree for
+With that unreleased Action, UIProof can also scan the checked-out source tree for
 exact textual matches of stable element/resource identifiers from VERIFIED or
 REVIEW findings. The bounded result is written to
 `exports/source-correlation.json` and `exports/source-correlation.md`. Correlation
@@ -80,7 +80,7 @@ Create a baseline only from a complete run whose target, setup state, and findin
 you have reviewed:
 
 ```sh
-tvdoctor baseline create \
+uiproof baseline create \
   --report tvdoctor-report/report.json \
   --output tvdoctor-baseline.json
 ```
@@ -92,7 +92,7 @@ input, or run comparisons automatically**; use the manual CLI comparison shown
 below until a later tag ships that capability:
 
 ```sh
-tvdoctor baseline create \
+uiproof baseline create \
   --report tvdoctor-report/report.json \
   --output .tvdoctor/baseline.json
 git add .tvdoctor/baseline.json
@@ -112,7 +112,7 @@ The CLI finds `inventory.json` beside the report by default. A
 `tvdoctor.baseline/v1` document records:
 
 - stable target identity and platform;
-- source report schema, run ID, mode, and TVDoctor version;
+- source report schema, run ID, mode, and UIProof version;
 - capabilities and completed packs needed for equivalent observability;
 - deterministic/heuristic finding identity, rule, severity, and confidence;
 - semantic screens and focus targets;
@@ -124,8 +124,12 @@ or report prose as semantic identity.
 
 ## Compare the next run
 
+Scan the same target again with the original settings and a fresh output directory.
+Reusing the original run ID returns `FAILED-CLOSED`. A different URL, including
+a change to its query or fragment, also prevents comparison.
+
 ```sh
-tvdoctor baseline compare \
+uiproof baseline compare \
   --baseline tvdoctor-baseline.json \
   --report current-report/report.json
 ```
@@ -163,7 +167,7 @@ intentional product change has been reviewed and the replacement run is complete
 
 ## Why CI does not prune the navigation scan to changed files
 
-TVDoctor currently keeps the pull-request audit as a full bounded navigation
+UIProof currently keeps the pull-request audit as a full bounded navigation
 scan. The report can correlate an observed finding back to exact source matches,
 but that correlation is produced after the finding exists. It is not a complete
 dependency map from every changed file or component to every navigation state,
@@ -173,7 +177,7 @@ Using that evidence to skip graph regions would therefore be unsound: a change
 with no prior source correlation could still alter focus order, visibility,
 layout, routing, startup state, or shared navigation behavior. A partial scan
 could then report no regression simply because the affected state was never
-visited. Incremental CI scanning stays deferred until TVDoctor can prove that
+visited. Incremental CI scanning stays deferred until UIProof can prove that
 every excluded graph region is unaffected; the current Action deliberately does
 not add a changed-files shortcut or reinterpret partial coverage as clean.
 

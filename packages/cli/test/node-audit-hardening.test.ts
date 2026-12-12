@@ -256,7 +256,7 @@ describe("Node audit release hardening", () => {
       expect(result.status).toBe("failed");
       expect(result.details.slice(0, 3)).toEqual([
         "The scan could not complete.",
-        "TVDoctor could not complete this scan because the browser session failed.",
+        "UIProof could not complete this scan because the browser session failed.",
         "A bounded failure classification was retained in failure-debug.json.",
       ]);
       expect(result.details[3]).toMatch(/^Report: /u);
@@ -264,7 +264,7 @@ describe("Node audit release hardening", () => {
         .toEqual({
           code: "browser-session-failed",
           schemaVersion: 1,
-          summary: "TVDoctor could not complete this scan because the browser session failed.",
+          summary: "UIProof could not complete this scan because the browser session failed.",
         });
       expect(closed).toHaveBeenCalledOnce();
     } finally {
@@ -374,7 +374,7 @@ describe("Node audit release hardening", () => {
         .toEqual({
           code: "browser-session-failed",
           schemaVersion: 1,
-          summary: "TVDoctor could not complete this scan because the browser session failed.",
+          summary: "UIProof could not complete this scan because the browser session failed.",
         });
       expect(closed).toHaveBeenCalledOnce();
     } finally {
@@ -418,7 +418,7 @@ describe("Node audit release hardening", () => {
       expect(JSON.parse(debug)).toEqual({
         code: "filesystem-access",
         schemaVersion: 1,
-        summary: "TVDoctor could not access a required file or folder.",
+        summary: "UIProof could not access a required file or folder.",
       });
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -1189,7 +1189,7 @@ describe("Node audit release hardening", () => {
       expect(await readFile(join(root, "bundle", "navigation-graph.json"), "utf8"))
         .toContain("tvdoctor.navigation-focus-graph/v2");
       expect(await readFile(join(root, "bundle", "navigation-graph.md"), "utf8"))
-        .toContain("# TVDoctor Navigation Graph");
+        .toContain("# UIProof Navigation Graph");
       expect(result.details.join("\n")).toContain("navigation-graph.json");
       expect(result.details.join("\n")).toContain("navigation-graph.md");
       expect(closed).toHaveBeenCalledOnce();
@@ -1313,7 +1313,7 @@ describe("Node audit release hardening", () => {
           return snapshot(phase === 0 ? "source-target" : "observed-target");
         },
         getPage() {
-          return { screenshot: async () => Uint8Array.from([1, 2, 3]) };
+          return { url: () => "https://example.test/app", screenshot: async () => Uint8Array.from([1, 2, 3]) };
         },
         async getLogs() { return []; },
         close,
@@ -1355,7 +1355,7 @@ describe("Node audit release hardening", () => {
         async snapshot() {
           return snapshot(phase === 0 ? "source-target" : "observed-target");
         },
-        getPage() { return { screenshot }; },
+        getPage() { return { url: () => "https://example.test/app", screenshot }; },
         async getLogs() { return []; },
         async close() { return undefined; },
       } as unknown as PlaywrightWebDriver;
@@ -1401,7 +1401,7 @@ describe("Node audit release hardening", () => {
             location: availableObservation(privateTarget),
           };
         },
-        getPage() { return { screenshot: async () => Uint8Array.from([1, 2, 3]) }; },
+        getPage() { return { url: () => privateTarget, screenshot: async () => Uint8Array.from([1, 2, 3]) }; },
         async getLogs() { return []; },
         async close() { return undefined; },
       } as unknown as PlaywrightWebDriver;

@@ -5,6 +5,7 @@ import { PROTOCOL_VALIDATION_LIMITS, parseTVDoctorReportJson, type TVDoctorRepor
 import { renderAgentRepairBrief } from "./agent-repair-brief.js";
 import { inspectReport, type ActionableTriageFinding, type ReportTriage } from "./node-triage.js";
 import { createFirstRunHandoff, type FirstRunHandoff } from "./first-run-handoff.js";
+import { INDEPENDENTLY_VERIFIABLE_MODAL_RULES } from "./node-verify-workflow.js";
 
 const MAX_QA_BYTES = 128 * 1024;
 const MAX_HANDOFF_BYTES = 256 * 1024;
@@ -13,11 +14,7 @@ const MAX_CHILD_STDOUT = 1024 * 1024;
 const MAX_VERIFIED = 16;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const ISSUE_ID = /^[A-Za-z0-9_.:-]{1,256}$/u;
-const ALLOWED_RULES = new Set([
-  "keyboard.modal-focus-escape",
-  "keyboard.modal-tab-focus-loss",
-  "keyboard.modal-open-focus-not-transferred",
-]);
+const ALLOWED_RULES = INDEPENDENTLY_VERIFIABLE_MODAL_RULES;
 const CAVEAT = "Only independently re-executed eligible original issues can be FIXED. This check does not scan for new regressions, establish whole-site coverage or certify WCAG conformance.";
 
 export interface QaVerifyOptions {
@@ -468,6 +465,3 @@ export async function runQaVerify(options: QaVerifyOptions): Promise<QaVerifyRes
       original?.reportSha256 ?? null, perIssue, total, checked, unsupported, null);
   }
 }
-
-/** Alternative name for integration with the public qa-verify CLI dispatcher. */
-export const runQaVerification: typeof runQaVerify = runQaVerify;

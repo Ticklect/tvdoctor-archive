@@ -1,15 +1,6 @@
+import { mermaidLabel } from "@tvdoctor/reporters";
 import { parseBaseline } from "./baseline.js";
 import type { BaselineTransitionObservation, TVDoctorBaselineV1 } from "./types.js";
-
-function mermaidLabel(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
 
 function focusIdentity(screenKey: string, focusKey: string | null): string {
   return `${screenKey}\u001f${focusKey ?? ""}`;

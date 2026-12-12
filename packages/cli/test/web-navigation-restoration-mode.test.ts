@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { webNavigationRestorationMode } from "../src/node-audit-runner.js";
 
-describe("web navigation restoration opt-in", () => {
-  it("keeps the deployed root-only behaviour unless explicitly opted in", () => {
-    expect(webNavigationRestorationMode({})).toBe("root-only");
-    expect(webNavigationRestorationMode({ TVDOCTOR_WEB_NAV_RESTORATION: "" })).toBe("root-only");
+describe("web navigation restoration modes", () => {
+  it("defaults to verified-local, with explicit root-only still available", () => {
+    expect(webNavigationRestorationMode({})).toBe("verified-local");
+    expect(webNavigationRestorationMode({ TVDOCTOR_WEB_NAV_RESTORATION: "" })).toBe("verified-local");
     expect(webNavigationRestorationMode({ TVDOCTOR_WEB_NAV_RESTORATION: "root-only" })).toBe("root-only");
   });
 

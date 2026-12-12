@@ -123,10 +123,17 @@ test.describe(() => {
     // GAUNTLET 5 — run baseline and hardened explorer against the real fixture.
     const baseline = await runExplorer(fixtureUrl, false);
     const hardened = await runExplorer(fixtureUrl, true);
+    for (const [mode, result] of [["baseline", baseline], ["hardened", hardened]] as const) {
+      console.log(JSON.stringify({ fixture: "M8", mode, termination: result.termination, statistics: result.statistics, stressFocusIds: stressFocusIds(result) }));
+    }
 
     // Baseline BFS is expected to hit its budget on 240 cards; that is the
-    // problem M8 hardening solves. Hardened exploration must finish cleanly.
-    expect(hardened.termination.complete, "hardened exploration must complete").toBe(true);
+    // problem M8 hardening solves. The hardened frontier must finish without
+    // claiming exhaustive coverage of the deliberately deferred states.
+    expect(hardened.termination).toMatchObject({ reason: "repetition-deferred", complete: false });
+    expect(hardened.statistics.deferredStates).toBeGreaterThan(0);
+    expect(hardened.statistics.pendingStates).toBe(0);
+    expect(hardened.statistics.unsettledActions).toBe(0);
     if (!baseline.termination.complete) {
       expect(["max-actions", "max-states", "max-depth", "max-duration"]).toContain(baseline.termination.reason);
     }
@@ -149,6 +156,11 @@ test.describe(() => {
 
     // Determinism: two hardened runs produce identical structural output.
     const repeat = await runExplorer(fixtureUrl, true);
+    console.log(JSON.stringify({ fixture: "M8", mode: "repeat", termination: repeat.termination, statistics: repeat.statistics, stressFocusIds: stressFocusIds(repeat) }));
+    expect(repeat.termination).toMatchObject({ reason: "repetition-deferred", complete: false });
+    expect(repeat.statistics.deferredStates).toBe(hardened.statistics.deferredStates);
+    expect(repeat.statistics.pendingStates).toBe(0);
+    expect(repeat.statistics.unsettledActions).toBe(0);
     expect(canonicalStructure(repeat)).toBe(canonicalStructure(hardened));
 
     // Sequence minimisation proof: find any multi-step path and verify the
